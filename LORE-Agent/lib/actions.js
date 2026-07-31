@@ -2955,7 +2955,6 @@ async function finalizeVerifiedBuilding(bot, site, layout, anchor, report) {
     if (establishingHome) {
         const entranceSecured = await installHomeDoor(bot, layout, anchor).catch(() => false);
         await setHome(center);
-        shelterState.until = Date.now() + 60000;
         // The journal is read back to the agent later. Claiming a furnace it never
         // placed is how a memory becomes a confabulation, so state only what the
         // world actually verified and what is honestly still owed.
@@ -3432,9 +3431,12 @@ async function captureWaterPrey(bot, prey, shoreSafety = null) {
 
 // --- SHELTER STATE (shared with reflexes) ---
 
+// What the agent knows about the emergency cover it has made. Deliberately NOT a
+// lease: `until` was a twelve-minute timer that stood in for "I am sheltered", and
+// inspectEmergencyShelter is the only thing entitled to answer that. `invalidatedAt`
+// was stamped on every failed verification and read by nothing.
 export const shelterState = {
-    until: 0, site: null, kind: null, failures: 0,
-    lastVerification: null, invalidatedAt: 0
+    site: null, kind: null, failures: 0, lastVerification: null
 };
 
 export function shelterFailureDelay(failures) {
@@ -3456,7 +3458,6 @@ export function isProtectedShelter(bot) {
     const report = inspectEmergencyShelter(bot);
     shelterState.lastVerification = report;
     if (!report.valid) {
-        shelterState.invalidatedAt = Date.now();
         // Standing in the remembered bunker and finding it open is the one moment
         // the record can be disproved. A creeper opens a roof; the memory of having
         // sealed it must not outlive the seal.
@@ -3877,7 +3878,6 @@ async function excavateEmergencyBunker(bot) {
     await collectNearbyItems(bot, 6, 8);
     const result = await sealCurrentPocket(bot);
     if (!result.sealed) return false;
-    shelterState.until = Date.now() + 12 * 60 * 1000;
     shelterState.site = { x: result.feet.x, y: result.feet.y, z: result.feet.z };
     shelterState.kind = 'underground_bunker';
     await setTemporaryShelter(shelterState.site, shelterState.kind);
@@ -3893,7 +3893,6 @@ async function enterKnownBunker(bot) {
     if (bot.entity.position.distanceTo(new Vec3(site.x, site.y, site.z)) > 2.5) return false;
     const result = await sealCurrentPocket(bot);
     if (!result.sealed) return false;
-    shelterState.until = Date.now() + 12 * 60 * 1000;
     return true;
 }
 
@@ -3908,7 +3907,6 @@ async function establishEmergencyBunker(bot, avoidBounds, { reuse = false } = {}
     if (needsSurfaceRecovery(bot)) {
         const result = await sealCurrentPocket(bot);
         if (!result.sealed) return false;
-        shelterState.until = Date.now() + 12 * 60 * 1000;
         shelterState.site = { x: result.feet.x, y: result.feet.y, z: result.feet.z };
         shelterState.kind = 'existing_underground_cover';
         await setTemporaryShelter(shelterState.site, shelterState.kind);
@@ -3952,7 +3950,6 @@ async function establishEmergencyBunker(bot, avoidBounds, { reuse = false } = {}
     if (blockCount >= 9) {
         const result = await sealCurrentPocket(bot);
         if (result.sealed) {
-            shelterState.until = Date.now() + 12 * 60 * 1000;
             shelterState.site = { x: result.feet.x, y: result.feet.y, z: result.feet.z };
             shelterState.kind = 'surface_cocoon';
             await setTemporaryShelter(shelterState.site, shelterState.kind);
@@ -4032,7 +4029,6 @@ async function excavateBunkerWorkspace(bot, deps = null) {
     // Opening the first side cell intentionally makes the old 1x1 seal test
     // false. Claim the still-underground workspace before digging so the next
     // mind cycle does not cancel useful work and try to rebuild the shelter.
-    shelterState.until = Date.now() + 12 * 60 * 1000;
     if (!shelterState.site) {
         shelterState.site = { x: start.x, y: start.y, z: start.z };
         shelterState.kind = 'underground_bunker';
@@ -4099,7 +4095,6 @@ async function excavateBunkerWorkspace(bot, deps = null) {
         motorState.climbing = false;
     }
     await collectNearbyItems(bot, 14, 20);
-    shelterState.until = Date.now() + 12 * 60 * 1000;
     return { mined, roomCells, stairSteps, pocketCells };
 }
 

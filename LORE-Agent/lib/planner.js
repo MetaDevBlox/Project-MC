@@ -1691,7 +1691,7 @@ export function startPlanner(bot, deps) {
                     intent.action = 'idle';
                     intent.args = {};
                     intent.sig = null;
-                } else if (steadyFallback && Date.now() >= shelterState.until && act !== 'sleep_in_bed'
+                } else if (steadyFallback && !isProtectedShelter(bot) && act !== 'sleep_in_bed'
                     && !(act === 'idle' && isHostileTime(bot))) {
                     console.log(`🦾 ${act} done — staying busy with ${steadyFallback} while thinking.`);
                     intent.action = steadyFallback;
