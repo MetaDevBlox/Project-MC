@@ -155,7 +155,7 @@ export function affordanceStateFromBot(bot, context = {}) {
         foodReserve: context.foodReserve ?? 0,
         hunger: bot?.food ?? 20,
         health: bot?.health ?? 20,
-        verifiedShelter: context.verifiedShelter === true,
+        insideShelter: context.insideShelter === true,
         safeDaylight: context.safeDaylight !== false,
         constructionBlocks: context.placeableBlocks ?? 0,
         requiredConstructionBlocks: context.houseBlocks ?? 24

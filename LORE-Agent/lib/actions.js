@@ -62,7 +62,8 @@ import {
 } from './survival-milestones.js';
 import {
     failedShelterSite, recordFailedShelterSite, setLastStableSurface,
-    incrementControlMetric, setVerifiedShelter, getSurvivalControlState,
+    incrementControlMetric, recordKnownShelter, getKnownShelter,
+    clearKnownShelter, getSurvivalControlState,
     survivalPhaseState, survivalActionAllowed, survivalReadiness,
     beginSurfaceRecovery, updateSurfaceRecovery, getSurfaceRecovery,
     endSurfaceRecovery, beginSiteEstablishment, getSiteEstablishment,
@@ -3450,10 +3451,23 @@ function restoreTemporaryShelter() {
     shelterState.kind = saved.kind ?? 'underground_bunker';
 }
 
+// Is the body inside verified cover RIGHT NOW? Physical every time — no timer, no
+// lease, no memory of having built something once.
 export function isProtectedShelter(bot) {
     const report = inspectEmergencyShelter(bot);
     shelterState.lastVerification = report;
-    if (!report.valid) shelterState.invalidatedAt = Date.now();
+    if (!report.valid) {
+        shelterState.invalidatedAt = Date.now();
+        // Standing in the remembered bunker and finding it open is the one moment
+        // the record can be disproved. A creeper opens a roof; the memory of having
+        // sealed it must not outlive the seal.
+        const known = getKnownShelter();
+        const feet = bot?.entity?.position;
+        if (known?.site && feet && Math.hypot(
+            feet.x - known.site.x, feet.y - known.site.y, feet.z - known.site.z) <= 3) {
+            clearKnownShelter('failed_verification_on_site');
+        }
+    }
     return report.valid;
 }
 
@@ -4175,7 +4189,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
     if (typeof bot.inventory?.items === 'function' && action !== 'explore') {
         const control = getSurvivalControlState();
         const survivalPhase = survivalPhaseState({
-            verifiedShelter: !!control.verifiedShelter,
+            insideShelter: isProtectedShelter(bot),
             foodReserve: edibleCount(bot),
             health: bot.health,
             hunger: bot.food,
@@ -4195,7 +4209,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                     : CONSTRUCTION_BATCH_BLOCKS);
             const readiness = survivalReadiness({
                 foodReserve: edibleCount(bot), hunger: bot.food, health: bot.health,
-                verifiedShelter: !!control.verifiedShelter,
+                insideShelter: isProtectedShelter(bot),
                 safeDaylight: !isHostileTime(bot) && !nearestHostile(bot, 10),
                 constructionBlocks: buildableStock(bot.inventory.items()),
                 requiredConstructionBlocks: required
@@ -4702,7 +4716,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                         verified: verification.valid, site: verification.feet,
                         invariants: verification
                     });
-                    setVerifiedShelter(verification.feet, verification);
+                    recordKnownShelter(verification.feet, verification);
                     return completeActionStep(actionRun, step, {
                         sealed: true,
                         shelterVerification: verification,

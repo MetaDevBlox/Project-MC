@@ -18,18 +18,18 @@ import {
 // construction has its own contract for that.
 
 const clear = () => survivalPhaseState({
-    verifiedShelter: true, foodReserve: 5, health: 20, hunger: 20
+    insideShelter: true, foodReserve: 5, health: 20, hunger: 20
 });
 
 test('a phase separates acute danger from mere unpreparedness', () => {
     const unprepared = survivalPhaseState({
-        verifiedShelter: false, foodReserve: 0, health: 20, hunger: 20
+        insideShelter: false, foodReserve: 0, health: 20, hunger: 20
     });
     assert.equal(unprepared.active, true, 'still a survival phase');
     assert.equal(unprepared.acute, false, 'but nothing here is an emergency');
 
     const hurt = survivalPhaseState({
-        verifiedShelter: true, foodReserve: 5, health: 4, hunger: 20
+        insideShelter: true, foodReserve: 5, health: 4, hunger: 20
     });
     assert.equal(hurt.acute, true);
     assert.ok(hurt.acuteReasons.includes('health_low'));
@@ -46,7 +46,7 @@ test('every acute reason is a genuine emergency, and the reserve is not one', ()
 
 test('construction survives unpreparedness and stops for real danger', () => {
     const unprepared = survivalPhaseState({
-        verifiedShelter: false, foodReserve: 0, health: 20, hunger: 20
+        insideShelter: false, foodReserve: 0, health: 20, hunger: 20
     });
     for (const action of CONSTRUCTION_GATED_ACTIONS) {
         assert.equal(survivalActionAllowed(action, unprepared).allowed, true,
@@ -54,7 +54,7 @@ test('construction survives unpreparedness and stops for real danger', () => {
     }
 
     const night = survivalPhaseState({
-        verifiedShelter: false, foodReserve: 5, health: 20, hunger: 20, unsafeNight: true
+        insideShelter: false, foodReserve: 5, health: 20, hunger: 20, unsafeNight: true
     });
     for (const action of CONSTRUCTION_GATED_ACTIONS) {
         const decision = survivalActionAllowed(action, night);
@@ -65,7 +65,7 @@ test('construction survives unpreparedness and stops for real danger', () => {
 
 test('creative work still waits for the whole survival floor', () => {
     const unprepared = survivalPhaseState({
-        verifiedShelter: false, foodReserve: 0, health: 20, hunger: 20
+        insideShelter: false, foodReserve: 0, health: 20, hunger: 20
     });
     for (const action of CREATIVE_GATED_ACTIONS) {
         assert.equal(survivalActionAllowed(action, unprepared).allowed, false,
@@ -83,7 +83,7 @@ test('with the floor met, everything is available again', () => {
 
 test('recovery travel remains exempt, as it always was', () => {
     const recovering = survivalPhaseState({
-        verifiedShelter: false, foodReserve: 0, health: 20, hunger: 20, activeRecovery: true
+        insideShelter: false, foodReserve: 0, health: 20, hunger: 20, activeRecovery: true
     });
     assert.equal(survivalActionAllowed('explore', recovering, {}).allowed, false);
     assert.equal(survivalActionAllowed('explore', recovering, { safeGround: true }).allowed, true);

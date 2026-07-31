@@ -76,7 +76,7 @@ test('action-objective compatibility accepts supported work and rejects mismatch
 
 test('survival phase hides creative and long-range actions, then restores them', () => {
     const recovery = survivalPhaseState({
-        verifiedShelter: false, foodReserve: 0, health: 10,
+        insideShelter: false, foodReserve: 0, health: 10,
         hunger: 8, activeRecovery: true, unsafeNight: true
     });
     for (const action of [
@@ -86,7 +86,7 @@ test('survival phase hides creative and long-range actions, then restores them',
     }
     assert.equal(survivalActionAllowed('explore', recovery, { safeGround: true }).allowed, true);
     const stable = survivalPhaseState({
-        verifiedShelter: true, foodReserve: 6, health: 20,
+        insideShelter: true, foodReserve: 6, health: 20,
         hunger: 20, activeRecovery: false, unsafeNight: false
     });
     for (const action of ['write_skill', 'use_skill', 'design_blueprint', 'build_blueprint']) {

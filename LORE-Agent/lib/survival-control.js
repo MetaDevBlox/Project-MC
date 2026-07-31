@@ -56,7 +56,7 @@ export function survivalReadiness({
     foodReserve = 0,
     hunger = 20,
     health = 20,
-    verifiedShelter = false,
+    insideShelter = false,
     safeDaylight = true,
     constructionBlocks = 0,
     requiredConstructionBlocks = 24
@@ -79,7 +79,7 @@ export function survivalReadiness({
         foodReserve,
         hunger,
         health,
-        verifiedShelter: verifiedShelter === true,
+        insideShelter: insideShelter === true,
         safeDaylight: safeDaylight === true,
         constructionBlocks,
         requiredConstructionBlocks,
@@ -148,7 +148,7 @@ const FRESH = () => ({
     transaction: null,
     recoveryMode: null,
     siteEstablishment: null,
-    verifiedShelter: null,
+    knownShelter: null,
     lastStableSurface: null,
     failedFoodSectors: [],
     failedShelterSites: [],
@@ -204,6 +204,13 @@ export async function initSurvivalControl(baseDir = process.cwd()) {
                 foodBySector: { ...(loaded.metrics?.foodBySector ?? {}) }
             }
         };
+        // Migration: this record used to be called verifiedShelter and was read as
+        // though it described the body. It describes a place, so it keeps its
+        // contents under the honest name rather than being thrown away.
+        if (loaded.verifiedShelter && !loaded.knownShelter) {
+            state.knownShelter = loaded.verifiedShelter;
+        }
+        delete state.verifiedShelter;
         // A process-local body/navigation owner cannot survive a process restart.
         // Persist the terminal audit, but never resurrect a phantom exclusive lease.
         if (state.transaction) {
@@ -281,7 +288,9 @@ export const CREATIVE_GATED_ACTIONS = Object.freeze([
 export const CONSTRUCTION_GATED_ACTIONS = Object.freeze(['build_blueprint']);
 
 export function survivalPhaseState({
-    verifiedShelter = false,
+    // Whether the body is physically inside verified cover RIGHT NOW. A remembered
+    // shelter elsewhere is not an answer to this question.
+    insideShelter = false,
     foodReserve = 0,
     health = 20,
     hunger = 20,
@@ -289,7 +298,7 @@ export function survivalPhaseState({
     unsafeNight = false
 } = {}) {
     const reasons = [];
-    if (!verifiedShelter) reasons.push('no_verified_shelter');
+    if (!insideShelter) reasons.push('not_inside_shelter');
     if (foodReserve < SURVIVAL_THRESHOLDS.FOOD_RESERVE) reasons.push('food_reserve_low');
     if (health < SURVIVAL_THRESHOLDS.SAFE_HEALTH) reasons.push('health_low');
     if (hunger < SURVIVAL_THRESHOLDS.REGENERATION_FOOD) reasons.push('hunger_below_regeneration');
@@ -506,17 +515,67 @@ export function isNightHoldActive() {
     return state.mode === CONTROL_MODE.NIGHT_HOLD && !!state.hold;
 }
 
-export function setVerifiedShelter(site, verification = null) {
-    const prior = JSON.stringify(state.verifiedShelter?.site ?? null);
-    state.verifiedShelter = {
+// A REMEMBERED PLACE, not a claim about the body.
+//
+// This record used to be called verifiedShelter, was written once on success, was
+// never cleared, and persisted across restarts — and survivalPhaseState consulted it
+// to decide whether the agent was safe. Live, the file still claimed a verified
+// shelter at -213,56,262 hours later while the body stood eighty blocks away with no
+// idea whether those walls survived. "I built cover somewhere" and "I am inside
+// cover" are different facts, and only the second one keeps mobs off.
+//
+// So this is knowledge about a location: useful for going back to, never a substitute
+// for looking around. isProtectedShelter(bot) answers the other question, live.
+export const KNOWN_SHELTER_MAX_DISTANCE = 64;
+export const KNOWN_SHELTER_MAX_AGE_MS = 20 * 60 * 1000;
+
+export function recordKnownShelter(site, verification = null, now = Date.now()) {
+    const prior = JSON.stringify(state.knownShelter?.site ?? null);
+    state.knownShelter = {
         site: finitePoint(site),
-        verifiedAt: Date.now(),
+        verifiedAt: now,
         verification
     };
-    if (prior !== JSON.stringify(state.verifiedShelter.site)) {
+    if (prior !== JSON.stringify(state.knownShelter.site)) {
         advanceStateRevision('shelter_verified');
     }
     persist();
+    return getKnownShelter();
+}
+
+export function getKnownShelter() {
+    return state.knownShelter ? JSON.parse(JSON.stringify(state.knownShelter)) : null;
+}
+
+// Worth walking back to? Close enough to matter, recent enough to still believe.
+// Neither condition makes it safe — arriving and verifying does.
+export function knownShelterUsable({
+    position = null,
+    now = Date.now(),
+    maxDistance = KNOWN_SHELTER_MAX_DISTANCE,
+    maxAgeMs = KNOWN_SHELTER_MAX_AGE_MS
+} = {}) {
+    const known = state.knownShelter;
+    if (!known?.site) return false;
+    if (now - (known.verifiedAt ?? 0) > maxAgeMs) return false;
+    if (!position) return true;
+    const distance = Math.hypot(
+        position.x - known.site.x,
+        (position.y ?? known.site.y) - known.site.y,
+        position.z - known.site.z
+    );
+    return distance <= maxDistance;
+}
+
+export function clearKnownShelter(reason = 'shelter_invalidated') {
+    if (!state.knownShelter) return false;
+    state.lastKnownShelter = {
+        ...state.knownShelter, clearedAt: Date.now(), reason
+    };
+    state.knownShelter = null;
+    advanceStateRevision(`shelter_forgotten:${reason}`);
+    persist();
+    return true;
 }
 
 export function setRecoveryMode(mode = null) {

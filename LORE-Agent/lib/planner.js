@@ -2105,7 +2105,7 @@ export function startPlanner(bot, deps) {
                     foodReserve: edibleCount(bot),
                     hunger: bot.food,
                     health: bot.health,
-                    verifiedShelter: !!getSurvivalControlState().verifiedShelter,
+                    insideShelter: isProtectedShelter(bot),
                     safeDaylight: daylightIsSafe,
                     constructionBlocks: blockCount,
                     requiredConstructionBlocks: Math.min(
@@ -2358,7 +2358,7 @@ export function startPlanner(bot, deps) {
                     hasHome: !!home,
                     hasConstructionSite: !!buildSite.blueprint,
                     foodReserve: edibleCount(bot),
-                    verifiedShelter: !!getSurvivalControlState().verifiedShelter,
+                    insideShelter: isProtectedShelter(bot),
                     safeDaylight: daylightIsSafe,
                     readiness,
                     // The upgrade job, offered as an option and never as an order.
@@ -2372,7 +2372,7 @@ export function startPlanner(bot, deps) {
                     underground: needsSurfaceRecovery(bot),
                     hasSkills: skills.length > 0,
                     survivalPhase: survivalPhaseState({
-                        verifiedShelter: !!getSurvivalControlState().verifiedShelter,
+                        insideShelter: isProtectedShelter(bot),
                         foodReserve: edibleCount(bot),
                         health: bot.health,
                         hunger: bot.food,
