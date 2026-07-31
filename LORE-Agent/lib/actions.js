@@ -52,6 +52,7 @@ import {
 } from './materials.js';
 import { FORAGE_SOURCES, FORAGE_RADIUS, forageYield, ripeForageBlocks } from './forage.js';
 import { terraformPlan } from './site-prep.js';
+import { placementReferences } from './shelter-geometry.js';
 import {
     recordPhysicalMilestone, recordCabinProgress
 } from './survival-milestones.js';
@@ -1163,13 +1164,39 @@ async function placeEmergencyRoof(bot, feet) {
     return null;
 }
 
+// Which cells this bot may place AGAINST. tryPlace demands a full-collision, non-fluid
+// reference, so the probe must agree with it or the geometry would offer faces the
+// executor then refuses.
+function shelterSolidProbe(bot) {
+    return pos => {
+        const block = bot.blockAt(new Vec3(pos.x, pos.y, pos.z));
+        return !!block && block.boundingBox === 'block' && !FLUID_RE.test(block.name);
+    };
+}
+
+// One refused face is not a verdict on the cell. The caller's reference is tried
+// first (it encodes the intent of the plan), then every other solid neighbour in
+// order. This is the fix for 56 live shelter failures in which 50 attempts placed
+// nothing at all: each cell had exactly one chance, against one hard-coded block.
 async function tryPlaceShelterBlock(bot, target, ref, face) {
     const existing = bot.blockAt(target);
     if (existing?.boundingBox === 'block' && !isFullShelterBlock(existing)) {
         if (!bot.canDigBlock(existing) || fluidNeighbour(bot, target)) return 0;
         await bot.dig(existing).catch(() => {});
     }
-    return tryPlace(bot, target, ref, face);
+    const first = await tryPlace(bot, target, ref, face);
+    if (first) return first;
+
+    for (const choice of placementReferences(target, {
+        solidAt: shelterSolidProbe(bot), preferred: ref
+    })) {
+        const alternative = new Vec3(choice.reference.x, choice.reference.y, choice.reference.z);
+        if (ref && alternative.equals(ref)) continue;   // already refused above
+        const placed = await tryPlace(bot, target, alternative,
+            new Vec3(choice.face.x, choice.face.y, choice.face.z));
+        if (placed) return placed;
+    }
+    return 0;
 }
 
 export const EMERGENCY_MAX_NEARBY_ANCHORS = 2;
@@ -1189,12 +1216,18 @@ export function emergencyCocoonPlan(feet) {
     };
 }
 
+// The terminal reason for one cell. `no_support_face` now means what it says — no
+// neighbour anywhere around the cell can be built from — instead of "the single
+// reference the plan named happened to be air", which is a fact about the plan
+// rather than about the world.
 function shelterCellFailure(bot, target, ref) {
     const observed = bot.blockAt(target);
     if (/water|lava/.test(observed?.name ?? '')) return 'water_intrusion';
     if (observed?.boundingBox === 'block') return 'placement_obstructed';
-    if (!bot.blockAt(ref) || bot.blockAt(ref).boundingBox !== 'block') return 'no_support_face';
     if (!invItem(bot, item => isPlaceable(item.name))) return 'insufficient_materials';
+    if (!placementReferences(target, {
+        solidAt: shelterSolidProbe(bot), preferred: ref
+    }).length) return 'no_support_face';
     return 'placement_unreachable';
 }
 
@@ -3516,7 +3549,7 @@ async function clearSafeBunkerCell(bot, pos) {
     return isReplaceable(bot.blockAt(pos)) ? 1 : -1;
 }
 
-async function sealCurrentPocket(bot) {
+export async function sealCurrentPocket(bot) {
     const feet = bot.entity.position.floored();
     const plan = emergencyCocoonPlan(feet);
     const materialsBefore = bot.inventory.items()
@@ -3544,8 +3577,14 @@ async function sealCurrentPocket(bot) {
     };
     // Fixed anchor and order for the whole transaction: rear, sides, roof, final
     // exposure. A failed cell is recorded; the attempt never drifts to a neighbour.
+    //
+    // The support cell is prepared but NOT required. It used to gate the wall — a
+    // failed support `continue`d past both wall cells, so one air block under one
+    // side cost that whole side, and the roof that depends on a side went with it.
+    // A wall block with no floor beneath it is still a wall: it has five other faces
+    // to be placed from, and mobs cannot walk through it.
     for (const [dx, dz] of [[1, 0], [0, 1], [0, -1]]) {
-        if (!await ensureWallSupport(dx, dz)) continue;
+        await ensureWallSupport(dx, dz);
         for (let dy = 0; dy <= 1; dy++) {
             const target = feet.offset(dx, dy, dz);
             if (isFullShelterBlock(bot.blockAt(target))) continue;
@@ -3558,7 +3597,8 @@ async function sealCurrentPocket(bot) {
     const cap = await placeEmergencyRoof(bot, feet);
     if (cap) placedCells.push(cap);
     else failedCells.push({ position: plan.roofCell, reason: shelterCellFailure(bot, plan.roofCell, feet.offset(1, 2, 0)), observedBlock: bot.blockAt(plan.roofCell)?.name ?? 'unknown' });
-    if (await ensureWallSupport(-1, 0)) for (let dy = 0; dy <= 1; dy++) {
+    await ensureWallSupport(-1, 0);
+    for (let dy = 0; dy <= 1; dy++) {
         const target = feet.offset(-1, dy, 0);
         if (isFullShelterBlock(bot.blockAt(target))) continue;
         const ref = feet.offset(-1, dy - 1, 0);
@@ -3593,7 +3633,69 @@ async function sealCurrentPocket(bot) {
             : failedCells[0]?.reason ?? 'verification_failed'
     };
     console.log(JSON.stringify(attemptLog));
-    return { sealed: verification.valid, cap, feet, verification };
+    // Kept on shelterState so the executor can report the physical detail of the LAST
+    // attempt even though establishEmergencyBunker only answers yes/no.
+    shelterState.lastAttempt = attemptLog;
+    // The per-cell record travels with the result, not only to the console. Every
+    // live shelter failure so far reported one generic "could not be sealed" line
+    // while this exact diagnosis existed and was thrown away, which is why 56
+    // failures produced no evidence anybody could act on.
+    return {
+        sealed: verification.valid, cap, feet, verification,
+        placedCells: attemptLog.placedCells,
+        failedCells: attemptLog.failedCells,
+        materialsSpent: Math.max(0, materialsBefore - materialsAfter)
+    };
+}
+
+// Wait out a shelter retry without going deaf to the world.
+//
+// The failure path used to `await sleep(retryDelayMs)` — up to 30 seconds — inside
+// the action. The brainstem delegates every threat response through setIntent and the
+// body executor owns all flee navigation (brainstem.js: legacyDirectThreatNavigation
+// is never enabled), so for the whole backoff the agent stood motionless in the open
+// while a flee intent it could not execute expired after six seconds. Both of the
+// most recent deaths were creepers, at night, against a stationary body.
+// One reason per attempt, so the ledger records WHY cover was not made rather than
+// "could not be sealed". "Never got to place a block" and "placed everything and it
+// still failed verification" demand completely different responses.
+export function shelterTerminalReason({
+    attempted = false, failedCells = [], sitesTried = 0
+} = {}) {
+    if (!attempted) {
+        return sitesTried > 0 ? 'no_viable_site_within_range' : 'no_shelter_attempt_possible';
+    }
+    if (!failedCells.length) return 'verification_failed';
+    const tally = new Map();
+    for (const cell of failedCells) {
+        const reason = cell?.reason ?? 'unknown';
+        tally.set(reason, (tally.get(reason) ?? 0) + 1);
+    }
+    return [...tally.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+export const SHELTER_BACKOFF_POLL_MS = 250;
+export const SHELTER_BACKOFF_THREAT_RADIUS = 12;
+
+export async function backoffUnlessThreatened(bot, ms, {
+    pollMs = SHELTER_BACKOFF_POLL_MS,
+    radius = SHELTER_BACKOFF_THREAT_RADIUS,
+    sleepFn = sleep,
+    hostileFn = nearestHostile
+} = {}) {
+    const deadline = Date.now() + Math.max(0, ms);
+    let waited = 0;
+    while (waited < ms) {
+        if (hostileFn(bot, radius)) {
+            return { interrupted: true, reason: 'hostile_approached', waitedMs: waited };
+        }
+        const remaining = Math.max(0, Math.min(pollMs, ms - waited));
+        if (remaining === 0) break;
+        await sleepFn(remaining);
+        waited += remaining;
+        if (Date.now() > deadline + pollMs) break;   // clock jumped or the host stalled
+    }
+    return { interrupted: false, reason: 'backoff_elapsed', waitedMs: waited };
 }
 
 async function excavateEmergencyBunker(bot) {
@@ -4402,6 +4504,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                 const shelterBlocksBefore = bot.inventory.items()
                     .filter(item => isPlaceable(item.name))
                     .reduce((sum, item) => sum + item.count, 0);
+                shelterState.lastAttempt = null;
                 const activeArea = await activeConstructionArea();
                 if (activeArea && insideConstructionFootprint(bot.entity.position, activeArea.bounds, 1)) {
                     await carveOutOfBuriedBuildSite(bot, activeArea.anchor, activeArea.cells);
@@ -4480,18 +4583,36 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                 const shelterBlocksAfter = bot.inventory.items()
                     .filter(item => isPlaceable(item.name))
                     .reduce((sum, item) => sum + item.count, 0);
-                await sleep(retryDelayMs);
+                const attempt = shelterState.lastAttempt;
+                const terminalReason = shelterTerminalReason({
+                    attempted: !!attempt,
+                    failedCells: attempt?.failedCells ?? [],
+                    sitesTried: EMERGENCY_MAX_NEARBY_ANCHORS
+                });
+                // Serve the retry-storm backoff without going deaf. Standing still for
+                // up to 30s at night was itself killing the agent: the brainstem can
+                // only ASK the body to flee, and the body was inside this sleep.
+                const backoff = await backoffUnlessThreatened(bot, retryDelayMs);
                 return noProgressActionStep(actionRun, step,
-                    `build_shelter: available dry sites and the local cocoon fallback could not be sealed; failed sites are blacklisted and the next retry is delayed ${retryDelayMs / 1000}s.`,
+                    `build_shelter: ${terminalReason} after ${EMERGENCY_MAX_NEARBY_ANCHORS} sites`
+                    + `${attempt ? ` and ${attempt.placedCells.length} of ${attempt.requiredCells.length} cells placed` : ''}`
+                    + `; failed sites are blacklisted and the next retry is delayed ${retryDelayMs / 1000}s`
+                    + `${backoff.interrupted ? ', cut short by an approaching hostile' : ''}.`,
                     {
                         sealed: false,
                         failedVerification: true,
+                        terminalReason,
                         blocksConsumed: Math.max(0, shelterBlocksBefore - shelterBlocksAfter),
                         missingInvariants: verification.missing,
                         shelterVerification: verification,
+                        // The physical detail the ledger never carried: which cells
+                        // could not be built and the reason for each.
+                        placedCells: attempt?.placedCells ?? [],
+                        failedCells: attempt?.failedCells ?? [],
                         failedSite: shelterSiteKey(failedAt),
                         sitesTried: EMERGENCY_MAX_NEARBY_ANCHORS,
-                        retryDelayMs
+                        retryDelayMs,
+                        backoff
                     });
             }
             case 'fight': {
