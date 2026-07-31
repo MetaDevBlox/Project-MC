@@ -53,6 +53,7 @@ import {
 import { FORAGE_SOURCES, FORAGE_RADIUS, forageYield, ripeForageBlocks } from './forage.js';
 import { terraformPlan } from './site-prep.js';
 import { placementReferences } from './shelter-geometry.js';
+import { assessLocalDanger, DANGER } from './local-danger.js';
 import {
     recordPhysicalMilestone, recordCabinProgress
 } from './survival-milestones.js';
@@ -1699,6 +1700,17 @@ export function assessShelterExit(bot, {
         entity => entity?.name === 'creeper',
         SHELTER_CREEPER_SAFETY_RADIUS);
     if (creeper) return { safe: false, reason: 'creeper_blast_radius' };
+    // The clock says day; the ground may disagree. A pack gathered just outside the
+    // entrance radius, or a pocket with nowhere to retreat to, is not a safe window
+    // however bright the sky is — and under a canopy the sky is not bright either.
+    const danger = assessLocalDanger(bot, { night: isNight(bot) });
+    if (danger.level === DANGER.DANGEROUS) {
+        return {
+            safe: false,
+            reason: 'local_conditions_dangerous',
+            danger: danger.reasons
+        };
+    }
     if ((bot.health ?? 20) < 6 && (bot.food ?? 20) > 4) {
         return { safe: false, reason: 'health_too_low_for_departure' };
     }

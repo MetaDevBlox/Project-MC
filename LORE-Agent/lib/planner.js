@@ -52,6 +52,9 @@ import {
     assessLocalSite, classifyPosition, formatSiteAssessment, nearestVisibleEntity,
     reachableBlockCandidates, isStableSurfacePosition, POSITION_KIND
 } from './perception.js';
+import {
+    assessLocalDanger, duskWindowStart, safeDaylightNow
+} from './local-danger.js';
 import { formatInfrastructurePrompt } from './infrastructure.js';
 import { describeAffordances, formatAffordances, affordanceStateFromBot } from './affordances.js';
 import { validateActionObjective } from './action-compatibility.js';
@@ -1885,6 +1888,13 @@ export function startPlanner(bot, deps) {
                     || (invCount(bot, 'iron_ingot') >= 4
                         && !itemsNow.some(item => /iron_(helmet|chestplate|leggings|boots)$/.test(item.name)))
                 );
+                // What the ground says, not just the clock. Under a dark-forest
+                // canopy the light stays low enough for hostiles all day, so a
+                // purely time-based dusk window opened far too late to finish cover.
+                const localDanger = assessLocalDanger(bot, { night: nightNow });
+                const duskStart = duskWindowStart(localDanger);
+                const daylightIsSafe = safeDaylightNow({ night: nightNow, danger: localDanger })
+                    && !nearestHostile(bot, 10);
                 const knownTemporaryShelter = shelterState.site ?? getTemporaryShelter();
                 const temporaryShelterDistance = knownTemporaryShelter
                     ? Math.hypot(
@@ -1907,7 +1917,7 @@ export function startPlanner(bot, deps) {
                     hunger: bot.food,
                     health: bot.health,
                     verifiedShelter: !!getSurvivalControlState().verifiedShelter,
-                    safeDaylight: !nightNow && !nearestHostile(bot, 10),
+                    safeDaylight: daylightIsSafe,
                     constructionBlocks: blockCount,
                     requiredConstructionBlocks: Math.min(
                         CONSTRUCTION_BATCH_BLOCKS, remainingHouseCells
@@ -1953,7 +1963,7 @@ export function startPlanner(bot, deps) {
                     processableReady: processableReadyNow,
                     hasPickaxe: hasPickaxeNow,
                     canCraftPickaxe: canCraftPickaxeNow,
-                    duskSoon: timeOfDay >= 9000 && timeOfDay < 12500,
+                    duskSoon: timeOfDay >= duskStart && timeOfDay < 12500,
                     temporaryShelterDistance,
                     recentDeath: deathWorthRecovering,
                     nearbyDrops: !!nearbyDrop && !localThreat && !selfCollecting,
@@ -1986,7 +1996,7 @@ export function startPlanner(bot, deps) {
                         && needsSurfaceRecovery(bot)
                         && classifyPosition(bot) !== POSITION_KIND.WATER
                         && !nearestHostile(bot, 8);
-                    const duskHoldNow = timeOfDay >= 9000 && timeOfDay < 12500;
+                    const duskHoldNow = timeOfDay >= duskStart && timeOfDay < 12500;
                     if (directive.action === 'idle' && (nightNow || duskHoldNow)
                         && (shelteredNow || safestAvailableCavity)) {
                         const holdAccepted = setIntent('idle', {}, sig, {
@@ -2160,7 +2170,7 @@ export function startPlanner(bot, deps) {
                     hasConstructionSite: !!buildSite.blueprint,
                     foodReserve: edibleCount(bot),
                     verifiedShelter: !!getSurvivalControlState().verifiedShelter,
-                    safeDaylight: !nightNow && !nearestHostile(bot, 10),
+                    safeDaylight: daylightIsSafe,
                     readiness,
                     // The upgrade job, offered as an option and never as an order.
                     forageNearby,

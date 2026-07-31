@@ -276,3 +276,22 @@ test('intentional hold periods never count as no-progress loops', () => {
     assert.equal(detector.record({ distance: 0, expectedStationary: false }), false);
     assert.equal(detector.record({ distance: 0, expectedStationary: false }), true);
 });
+
+// World daylight is not local safety. A pack of hostiles standing under a dark
+// canopy just outside the twelve-block entrance check used to read as a "safe exit
+// window", and the agent opened its shelter into them.
+test('a verified shelter stays shut when the ground around it is dangerous', () => {
+    const pack = {};
+    for (let id = 1; id <= 3; id++) {
+        pack[id] = {
+            id, name: 'zombie', type: 'hostile',
+            position: new Vec3(14, 65, id)      // beyond the entrance radius, inside the pocket
+        };
+    }
+    const bot = surfaceBot();
+    bot.entities = pack;
+
+    const decision = assessShelterExit(bot);
+    assert.equal(decision.safe, false);
+    assert.equal(decision.reason, 'local_conditions_dangerous');
+});
