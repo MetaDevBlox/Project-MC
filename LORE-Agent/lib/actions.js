@@ -53,6 +53,7 @@ import {
 import { FORAGE_SOURCES, FORAGE_RADIUS, forageYield, ripeForageBlocks } from './forage.js';
 import { terraformPlan } from './site-prep.js';
 import { placementReferences } from './shelter-geometry.js';
+import { foodPolicy } from './food-policy.js';
 import {
     assessLocalDanger, DANGER, maxSafeDisplacement
 } from './local-danger.js';
@@ -3281,7 +3282,15 @@ export const handLock = createMutex();
 
 let eating = false;
 export async function tryEat(bot) {
-    if (eating || bot.food >= 18) return false;
+    if (eating) return false;
+    // Tiered, not a single threshold. Eating down to satiation every time is what
+    // kept the reserve at zero and the cabin at 0/80 — see lib/food-policy.js.
+    const decision = foodPolicy({
+        food: bot.food,
+        health: bot.health,
+        edibles: edibleCount(bot)
+    });
+    if (!decision.eat) return false;
     const food = invItem(bot, i => EDIBLE.includes(i.name));
     if (!food) return false;
     eating = true;
@@ -3308,9 +3317,13 @@ export async function tryEat(bot) {
     }
 }
 
-export async function eatForRecovery(bot, targetFood = 18, maxPortions = 6) {
+// Eat until the policy says stop. The old signature took a target hunger and drove
+// straight at it, which is why one cooked beef was routinely spent lifting 17 to 20.
+// tryEat now owns the decision; this only bounds how many portions one call may
+// spend so a single recovery cannot empty the bag in one go.
+export async function eatForRecovery(bot, maxPortions = 6) {
     let eaten = 0;
-    while ((bot.food ?? 20) < targetFood && eaten < maxPortions) {
+    while (eaten < maxPortions) {
         if (!await tryEat(bot)) break;
         eaten++;
         await sleep(250);

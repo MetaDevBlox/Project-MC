@@ -6,9 +6,10 @@ import { tryEat, handLock } from '../lib/actions.js';
 // Minimal stand-in for the parts of the mineflayer bot that touch the hand slot.
 // Real bot.equip/consume are async with a real gap between them — that gap is
 // where a competing subsystem currently steals the slot.
-function fakeBot({ food = 10, items = [] } = {}) {
+function fakeBot({ food = 10, health = 20, items = [] } = {}) {
     const bot = {
         food,
+        health,
         held: null,
         events: [],
         inventory: { items: () => items },
@@ -30,7 +31,10 @@ function fakeBot({ food = 10, items = [] } = {}) {
 // equip(bread) -> equip(cobblestone) -> consume(cobblestone), so the bot never
 // eats and its health regen stays blocked.
 test('tryEat holds the hand lock so a concurrent block placement cannot steal the slot', async () => {
-    const bot = fakeBot({ food: 10, items: [{ name: 'bread', count: 3 }] });
+    // Five loaves, not three: under the tiered food policy exactly three is the
+    // protected reserve and a merely-hungry body banks it. This test is about the
+    // hand slot, so the fixture has to be a case where eating is the right call.
+    const bot = fakeBot({ food: 10, items: [{ name: 'bread', count: 5 }] });
 
     // Body loop placing a block: the same equip-then-use shape, through the same lock.
     const placeBlock = () => handLock(async () => {

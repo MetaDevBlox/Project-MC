@@ -47,9 +47,11 @@ export function emergencyPlan({ health, hasFood, sheltered, threatDist, starving
 export function startReflexes(bot, mind) {
     let lastEmergencyAt = 0;
 
-    // Auto-eat whenever hunger blocks health regen
+    // Auto-eat on the tiered policy's terms. This used to carry its own copy of the
+    // "< 18" threshold, which made it a second opinion on hunger; foodPolicy is now
+    // the only one, so the reflex simply offers the chance and tryEat decides.
     const eatTimer = setInterval(() => {
-        if (bot.entity && bot.food < 18) eatForRecovery(bot).catch(() => {});
+        if (bot.entity) eatForRecovery(bot).catch(() => {});
     }, 10000);
 
     // Self-preservation: below 10 health, run a coherent recovery program by
