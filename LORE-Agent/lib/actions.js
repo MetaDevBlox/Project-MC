@@ -99,7 +99,6 @@ export const VALID_ACTIONS = ['gather_wood', 'mine_stone', 'mine_iron', 'mine_tu
 // after only a handful of blocks. Twenty-four matches the builder's pass size and
 // turns the 80-block starter cabin into roughly four useful supply trips.
 export const CONSTRUCTION_BATCH_BLOCKS = 24;
-export const ZERO_PROGRESS_SITE_MAX_RECOVERY_DISTANCE = 64;
 // Close enough to survey, prepare and place. Beyond it, build_house walks back to
 // the site instead of reasoning about a structure it cannot see.
 export const SITE_WORKING_RADIUS = 24;
