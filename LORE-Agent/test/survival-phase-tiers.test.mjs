@@ -90,3 +90,11 @@ test('recovery travel remains exempt, as it always was', () => {
     assert.equal(
         survivalActionAllowed('explore', recovering, { survivalRecovery: true }).allowed, true);
 });
+
+test('no action sits in two gate lists, where the second entry can never fire', async () => {
+    const { SURVIVAL_GATED_ACTIONS } = await import('../lib/survival-control.js');
+    const shadowed = CONSTRUCTION_GATED_ACTIONS.filter(a => SURVIVAL_GATED_ACTIONS.includes(a));
+    assert.deepEqual(shadowed, [],
+        `survivalActionAllowed returns on the construction list first, so these entries `
+        + `in SURVIVAL_GATED_ACTIONS are unreachable: ${shadowed.join(', ')}`);
+});

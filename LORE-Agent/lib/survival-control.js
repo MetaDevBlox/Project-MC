@@ -116,8 +116,11 @@ export function readinessDependencyAction(readiness = {}) {
     return null;
 }
 
+// Held back by the whole survival floor. build_blueprint deliberately is NOT here:
+// survivalActionAllowed answers for it from CONSTRUCTION_GATED_ACTIONS first, so an
+// entry here could never fire and would only suggest a rule that does not exist.
 export const SURVIVAL_GATED_ACTIONS = Object.freeze([
-    'write_skill', 'use_skill', 'design_blueprint', 'build_blueprint', 'explore'
+    'write_skill', 'use_skill', 'design_blueprint', 'explore'
 ]);
 
 // While a chosen site has not yet received its first block, these are the journeys
