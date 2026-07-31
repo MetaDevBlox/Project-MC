@@ -264,6 +264,22 @@ export function priorityForController(source = 'model', {
     return INTENT_PRIORITY.MODEL;
 }
 
+// Not every unmet need is an emergency, and treating them alike is what kept the
+// cabin at 0/80. Acute reasons are conditions under which working is dangerous or
+// impossible. Everything else is unpreparedness — real, worth reporting, and not a
+// reason to refuse a build step whose own readiness contract already weighed it.
+export const ACUTE_PHASE_REASONS = Object.freeze([
+    'health_low', 'unsafe_night', 'survival_recovery_active'
+]);
+
+// Thriving waits for the whole floor.
+export const CREATIVE_GATED_ACTIONS = Object.freeze([
+    'write_skill', 'use_skill', 'design_blueprint'
+]);
+// Construction waits only for acute danger: build_house evaluates food, materials,
+// health and daylight through survivalReadiness before it ever delegates here.
+export const CONSTRUCTION_GATED_ACTIONS = Object.freeze(['build_blueprint']);
+
 export function survivalPhaseState({
     verifiedShelter = false,
     foodReserve = 0,
@@ -279,12 +295,29 @@ export function survivalPhaseState({
     if (hunger < SURVIVAL_THRESHOLDS.REGENERATION_FOOD) reasons.push('hunger_below_regeneration');
     if (activeRecovery) reasons.push('survival_recovery_active');
     if (unsafeNight) reasons.push('unsafe_night');
-    return { active: reasons.length > 0, reasons };
+    const acuteReasons = reasons.filter(reason => ACUTE_PHASE_REASONS.includes(reason));
+    return {
+        active: reasons.length > 0,
+        reasons,
+        acute: acuteReasons.length > 0,
+        acuteReasons
+    };
 }
 
 export function survivalActionAllowed(action, phase = {}, args = {}, establishing = null) {
     const essentialRecoveryTravel = action === 'explore'
         && (args.safeGround === true || args.survivalRecovery === true);
+    // Construction is held back only by acute danger. Blocking it on an unbanked
+    // reserve refused nine of eleven build_blueprint attempts for a condition
+    // build_house had already checked through survivalReadiness.
+    if (CONSTRUCTION_GATED_ACTIONS.includes(action)) {
+        return phase.acute === true
+            ? {
+                allowed: false,
+                reason: `survival_phase_acute:${(phase.acuteReasons ?? []).join(',')}`
+            }
+            : { allowed: true, reason: null };
+    }
     const blocked = phase.active === true && SURVIVAL_GATED_ACTIONS.includes(action)
         && !essentialRecoveryTravel;
     if (blocked) {
