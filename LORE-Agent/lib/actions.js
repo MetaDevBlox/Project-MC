@@ -62,7 +62,10 @@ import {
     incrementControlMetric, setVerifiedShelter, getSurvivalControlState,
     survivalPhaseState, survivalActionAllowed, survivalReadiness,
     beginSurfaceRecovery, updateSurfaceRecovery, getSurfaceRecovery,
-    endSurfaceRecovery
+    endSurfaceRecovery, beginSiteEstablishment, getSiteEstablishment,
+    recordSiteReturnAttempt, endSiteEstablishment, siteEstablishmentExhausted,
+    SITE_RETURN_ATTEMPT_LIMIT,
+    siteEstablishmentPhase
 } from './survival-control.js';
 
 export { estimateLocalSurfaceY, isUnderground, needsSurfaceRecovery, isDrySurfacePosition } from './perception.js';
@@ -97,6 +100,9 @@ export const VALID_ACTIONS = ['gather_wood', 'mine_stone', 'mine_iron', 'mine_tu
 // turns the 80-block starter cabin into roughly four useful supply trips.
 export const CONSTRUCTION_BATCH_BLOCKS = 24;
 export const ZERO_PROGRESS_SITE_MAX_RECOVERY_DISTANCE = 64;
+// Close enough to survey, prepare and place. Beyond it, build_house walks back to
+// the site instead of reasoning about a structure it cannot see.
+export const SITE_WORKING_RADIUS = 24;
 export const REQUIRED_HOME_FIXTURES = ['crafting_table', 'furnace', 'chest', 'torch'];
 
 // Raw chicken excluded: causes food poisoning. Pufferfish (poison) and
@@ -551,14 +557,60 @@ export function exploreTarget(args, pos) {
     return { x, z };
 }
 
-export function fleePoint(bot, threat, distance) {
-    const dir = bot.entity.position.minus(threat.position);
-    dir.y = 0;
-    if (dir.norm() < 0.1) {
-        const a = Math.random() * 2 * Math.PI;
-        return bot.entity.position.offset(Math.cos(a) * distance, 0, Math.sin(a) * distance);
+// How many bearings to weigh. Four compass directions cannot find the diagonal gap
+// between two mobs, which in a forest is usually the only gap there is.
+export const FLEE_BEARINGS = 16;
+export const FLEE_THREAT_AWARENESS_RADIUS = 24;
+
+// Where to run, given everything currently hunting the body.
+//
+// This used to be one subtraction: position minus the threat's position, scaled.
+// Perfect for a duel and lethal in a pack — it aims the body directly away from ONE
+// mob with no idea what is in that direction. Both recent deaths were four or five
+// consecutive flees, each "successful" and each a full sixteen blocks, ending blown
+// up with five creepers inside thirteen blocks. The agent was not failing to run
+// away; it was running from one creeper into the next.
+//
+// So: sample bearings around the body and keep the one whose destination is furthest
+// from the NEAREST threat. Maximising the minimum is what finds gaps.
+export function fleeVector({ origin, threats = [], distance = 12 } = {}) {
+    const from = { x: origin?.x ?? 0, z: origin?.z ?? 0 };
+    const points = threats
+        .map(threat => threat?.position)
+        .filter(position => Number.isFinite(position?.x) && Number.isFinite(position?.z));
+
+    let best = null;
+    for (let index = 0; index < FLEE_BEARINGS; index++) {
+        const angle = (2 * Math.PI * index) / FLEE_BEARINGS;
+        const candidate = {
+            x: from.x + Math.cos(angle) * distance,
+            z: from.z + Math.sin(angle) * distance
+        };
+        // With nobody around every bearing is equally good; keep the first.
+        const clearance = points.length
+            ? Math.min(...points.map(point =>
+                Math.hypot(candidate.x - point.x, candidate.z - point.z)))
+            : Infinity;
+        if (!best || clearance > best.clearance) best = { ...candidate, clearance };
     }
-    return bot.entity.position.plus(dir.normalize().scaled(distance));
+    return best ?? { x: from.x + distance, z: from.z };
+}
+
+export function fleePoint(bot, threat, distance) {
+    const origin = bot.entity.position;
+    const threats = [];
+    try {
+        for (const entity of Object.values(bot.entities ?? {})) {
+            if (!entity?.position || !entity.name) continue;
+            if (entity.type !== 'hostile' && entity.type !== 'mob') continue;
+            if (origin.distanceTo(entity.position) > FLEE_THREAT_AWARENESS_RADIUS) continue;
+            threats.push(entity);
+        }
+    } catch { /* entity list can churn mid-read */ }
+    if (threat?.position && !threats.includes(threat)) threats.push(threat);
+
+    const escape = fleeVector({ origin, threats, distance });
+    return origin.offset(escape.x - origin.x, 0, escape.z - origin.z);
 }
 
 // --- NAVIGATION BLACKLIST (O(1) lookup, 2-min TTL) ---
@@ -2169,14 +2221,16 @@ export function constructionSupply(items, layout, pendingCells = []) {
 
 export function zeroProgressSiteInvalidReason(bot, active = siteState()) {
     if (!active?.blueprint || !active.anchor || (active.placed ?? 0) > 0) return null;
-    const anchor = new Vec3(active.anchor.x, active.anchor.y, active.anchor.z);
-    const distance = bot?.entity?.position?.distanceTo?.(anchor) ?? Infinity;
-    if (distance > ZERO_PROGRESS_SITE_MAX_RECOVERY_DISTANCE) {
-        return `site is ${Math.round(distance)} blocks away, beyond the ${ZERO_PROGRESS_SITE_MAX_RECOVERY_DISTANCE}-block uncommitted recovery limit`;
-    }
-    if (isDrySurfacePosition(bot)
-        && directRouteCrossesWater(bot, bot.entity.position, active.anchor)) {
-        return 'site requires crossing an open-water boundary under the current land policy';
+    // Distance is NOT a verdict on a site. It is a fact about where the body
+    // currently stands, and a night hold, a flee, a death or a surface recovery puts
+    // it there routinely. Live: three cabins abandoned at 0/80 for being 69, 85 and
+    // 160 blocks away — none of them was a bad site, and the replacement site met
+    // exactly the same end. Only bounded, repeated failure to physically get back
+    // condemns a plan.
+    if (siteEstablishmentExhausted()) {
+        const episode = getSiteEstablishment();
+        return `site could not be reached in ${SITE_RETURN_ATTEMPT_LIMIT} attempts `
+            + `(${episode?.lastAttemptReason ?? 'unreachable'})`;
     }
     const palette = active.palette
         ? [...new Set(Object.values(active.palette).filter(Boolean))]
@@ -2195,6 +2249,10 @@ export function zeroProgressSiteInvalidReason(bot, active = siteState()) {
 async function recordCabinPhysicalProgress(active, physical) {
     if (active?.blueprint !== 'starter_cabin' || !physical) return;
     if (physical.verifiedCells > 0) {
+        // The first physically verified cell is what commits the site. From here the
+        // structure itself is the evidence, so the protected establishment phase has
+        // done its job and gets out of the way.
+        endSiteEstablishment('first_verified_placement');
         await recordPhysicalMilestone('cabin_committed', {
             verified: true,
             anchor: active.anchor,
@@ -2267,6 +2325,52 @@ async function buildHouse(bot, deps, actionRun, parentStep) {
             total: active.total,
             lifecycle: active.lifecycle
         });
+    }
+    // From here until the first block is physically in the ground, the site is a
+    // protected commitment rather than a note in a file. Survival still interrupts
+    // freely; ordinary long-range deliberation does not.
+    if (active.blueprint && active.anchor && (active.placed ?? 0) === 0) {
+        beginSiteEstablishment(active.anchor, active.blueprint);
+    }
+    // Walk back to a site the body has drifted away from, and record whether it
+    // could. This is the step that never existed: build_house simply read the
+    // distance and abandoned the plan.
+    if (active.blueprint && active.anchor && (active.placed ?? 0) === 0) {
+        const anchorPoint = new Vec3(active.anchor.x, active.anchor.y, active.anchor.z);
+        const distance = bot.entity.position.distanceTo(anchorPoint);
+        if (distance > SITE_WORKING_RADIUS) {
+            console.log(`🏠 Returning to the cabin site ${Math.round(distance)} blocks away to begin work.`);
+            const returned = await bodyNavigate(bot,
+                new goals.GoalNear(anchorPoint.x, anchorPoint.y, anchorPoint.z, 3),
+                60000, 'return to cabin site')
+                .then(() => true)
+                .catch(() => false);
+            const reached = returned
+                && bot.entity.position.distanceTo(anchorPoint) <= SITE_WORKING_RADIUS;
+            recordSiteReturnAttempt({
+                reached, reason: reached ? null : 'no_route_to_site'
+            });
+            if (!reached) {
+                const exhausted = siteEstablishmentExhausted();
+                if (exhausted) {
+                    const reason = zeroProgressSiteInvalidReason(bot, active);
+                    console.log(`🏠 Abandoning the cabin proposal: ${reason}.`);
+                    abandonSite(reason ?? 'site unreachable');
+                    endSiteEstablishment('unreachable');
+                }
+                return noProgressActionStep(actionRun, parentStep,
+                    `build_house: could not reach the cabin site this pass `
+                    + `(${Math.round(distance)} blocks away)${exhausted ? ' — proposal abandoned after '
+                        + `${SITE_RETURN_ATTEMPT_LIMIT} attempts` : ''}.`,
+                    {
+                        siteReturnFailed: true,
+                        anchor: active.anchor,
+                        distance: Math.round(distance),
+                        attempts: getSiteEstablishment()?.returnAttempts ?? 0,
+                        abandoned: exhausted
+                    });
+            }
+        }
     }
 
     const layout = await loadBlueprint(active.blueprint);
@@ -4058,7 +4162,8 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
             activeRecovery: !!control.recoveryMode,
             unsafeNight: isHostileTime(bot) && !isProtectedShelter(bot)
         });
-        const survivalPermission = survivalActionAllowed(action, survivalPhase, args);
+        const survivalPermission = survivalActionAllowed(action, survivalPhase, args,
+            siteEstablishmentPhase());
         if (!survivalPermission.allowed) {
             return failPrecondition(actionRun, step,
                 `${action}: unavailable while ${survivalPermission.reason}`);

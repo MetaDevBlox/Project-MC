@@ -9,6 +9,10 @@ import {
     abandonSite, initArchitecture, lockSite, siteState, updateSite
 } from '../lib/architecture.js';
 import { zeroProgressSiteInvalidReason } from '../lib/actions.js';
+import {
+    initSurvivalControl, beginSiteEstablishment, recordSiteReturnAttempt,
+    SITE_RETURN_ATTEMPT_LIMIT
+} from '../lib/survival-control.js';
 
 const botAt = position => ({
     entity: { position },
@@ -35,7 +39,20 @@ test('a zero-progress proposal is surveyed, abandonable, and archived with its r
         material: 'cobblestone'
     });
     assert.equal(siteState().lifecycle, 'surveyed');
-    assert.match(zeroProgressSiteInvalidReason(botAt(new Vec3(0, 64, 0))), /beyond/i);
+
+    // Distance used to abandon the plan outright, and that rule alone destroyed
+    // three cabins in one live run at 0/80 — the body had merely been carried off
+    // by a night hold or a death. Being far from a site is a fact about the body.
+    await initSurvivalControl(dir);
+    beginSiteEstablishment({ x: 200, y: 64, z: 0 }, 'starter_cabin');
+    assert.equal(zeroProgressSiteInvalidReason(botAt(new Vec3(0, 64, 0))), null,
+        'a distant site is a site to walk back to');
+
+    for (let attempt = 0; attempt < SITE_RETURN_ATTEMPT_LIMIT; attempt++) {
+        recordSiteReturnAttempt({ reached: false, reason: 'no_route' });
+    }
+    assert.match(zeroProgressSiteInvalidReason(botAt(new Vec3(0, 64, 0))), /could not be reached/i,
+        'a site the body repeatedly fails to reach is genuinely unreachable');
 
     abandonSite('unreachable zero-progress proposal');
     const abandoned = siteState();

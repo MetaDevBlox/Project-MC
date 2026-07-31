@@ -76,7 +76,8 @@ import {
     getControlTransaction, TRANSACTION_MODE, advanceStateRevision,
     controlProposalAllowed, nightHoldReleaseReason, intentRefreshable,
     survivalReadiness, equivalentExploreIntent,
-    trustedSameTierTacticalReplacement
+    trustedSameTierTacticalReplacement,
+    siteEstablishmentPhase
 } from './survival-control.js';
 
 const MIND_INTERVAL = 2000; // pause between thoughts (LLM latency dominates anyway)
@@ -2190,6 +2191,10 @@ export function startPlanner(bot, deps) {
                         activeRecovery: !!getSurvivalControlState().recoveryMode,
                         unsafeNight: nightNow && !shelteredNow
                     }),
+                    // A chosen-but-unbuilt site closes the long-range options in the
+                    // list the model is shown, so it is never invited to walk away
+                    // from a commitment it just made.
+                    siteEstablishment: siteEstablishmentPhase(),
                     // A player's offer it has accepted AND seen. Being READY is an
                     // invitation, not an instruction.
                     hasVerifiedHomeOffer: !!verifiedHomeOffer()
@@ -2276,7 +2281,10 @@ Reply with ONLY this JSON object — no prose before or after it:
                 console.log(`ACTION_COMPAT ${JSON.stringify(compatibility)}`);
                 if (!compatibility.compatible) continue;
                 const survivalPermission = survivalActionAllowed(
-                    plan.action, affordanceState.survivalPhase
+                    plan.action, affordanceState.survivalPhase, plan.args ?? {},
+                    // A site chosen but not yet built on is a commitment: the mind
+                    // may not answer it with another 96-block expedition.
+                    siteEstablishmentPhase()
                 );
                 if (!survivalPermission.allowed) {
                     console.log(`CONTROL ${JSON.stringify({

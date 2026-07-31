@@ -106,7 +106,7 @@ export function actionAffordance(state = {}, action) {
     const survivalGate = survivalActionAllowed(action, state.survivalPhase ?? {
         active: state.emergencySurvival === true,
         reasons: state.emergencySurvival ? ['legacy_emergency_survival'] : []
-    });
+    }, {}, state.siteEstablishment ?? null);
     const blockedBy = !survivalGate.allowed
         ? survivalGate.reason
         : DEPENDENCIES[action]?.(state) ?? null;

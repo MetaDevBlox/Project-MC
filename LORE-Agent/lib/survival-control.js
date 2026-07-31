@@ -20,6 +20,10 @@ export const SURFACE_RECOVERY_MIN_GAIN = 1;
 export const INTENT_PRIORITY = Object.freeze({
     MODEL: 20,
     GENERAL: 20,
+    // Between deliberation and the survival floor: a freshly chosen site must not be
+    // wandered away from by the next thought, and must still yield instantly to
+    // hunger, nightfall or a creeper.
+    SITE_ESTABLISHMENT: 30,
     COMMITTED_CONSTRUCTION: 35,
     CONSTRUCTION: 35,
     NIGHT_HOLD: 50,
@@ -108,6 +112,19 @@ export const SURVIVAL_GATED_ACTIONS = Object.freeze([
     'write_skill', 'use_skill', 'design_blueprint', 'build_blueprint', 'explore'
 ]);
 
+// While a chosen site has not yet received its first block, these are the journeys
+// that take the body away and never bring it back. Live: three cabins sited, none
+// ever built, each abandoned for being 69-160 blocks away by the time anything got
+// around to building it.
+export const SITE_ESTABLISHMENT_GATED_ACTIONS = Object.freeze([
+    'explore', 'write_skill', 'use_skill', 'design_blueprint'
+]);
+
+// How many genuine, failed attempts to get back to the site before the plan is
+// judged unreachable. Distance is not evidence; a route that cannot be found three
+// times running is.
+export const SITE_RETURN_ATTEMPT_LIMIT = 3;
+
 const TRUSTED_SOURCES = Object.freeze({
     MODEL: new Set(['model', 'planner', 'habit', 'drive']),
     NIGHT_HOLD: new Set(['night_hold']),
@@ -130,6 +147,7 @@ const FRESH = () => ({
     hold: null,
     transaction: null,
     recoveryMode: null,
+    siteEstablishment: null,
     verifiedShelter: null,
     lastStableSurface: null,
     failedFoodSectors: [],
@@ -242,6 +260,7 @@ export function priorityForController(source = 'model', {
     if (committedConstruction && trusted === 'committed_construction') {
         return INTENT_PRIORITY.COMMITTED_CONSTRUCTION;
     }
+    if (trusted === 'site_establishment') return INTENT_PRIORITY.SITE_ESTABLISHMENT;
     return INTENT_PRIORITY.MODEL;
 }
 
@@ -263,15 +282,22 @@ export function survivalPhaseState({
     return { active: reasons.length > 0, reasons };
 }
 
-export function survivalActionAllowed(action, phase = {}, args = {}) {
+export function survivalActionAllowed(action, phase = {}, args = {}, establishing = null) {
     const essentialRecoveryTravel = action === 'explore'
         && (args.safeGround === true || args.survivalRecovery === true);
     const blocked = phase.active === true && SURVIVAL_GATED_ACTIONS.includes(action)
         && !essentialRecoveryTravel;
-    return {
-        allowed: !blocked,
-        reason: blocked ? `survival_phase:${(phase.reasons ?? []).join(',')}` : null
-    };
+    if (blocked) {
+        return { allowed: false, reason: `survival_phase:${(phase.reasons ?? []).join(',')}` };
+    }
+    // The trip back to the site is the one journey establishment exists to protect;
+    // everything else long-range is what carried the body off the last three sites.
+    if (establishing?.active === true
+        && SITE_ESTABLISHMENT_GATED_ACTIONS.includes(action)
+        && args.siteReturn !== true) {
+        return { allowed: false, reason: 'site_establishment_in_progress' };
+    }
+    return { allowed: true, reason: null };
 }
 
 export function nightHoldReleaseReason({
@@ -524,6 +550,87 @@ export function endSurfaceRecovery(reason = 'verified_stable_surface') {
     state.lastRecovery = { ...state.recoveryMode, endedAt: Date.now(), reason };
     state.recoveryMode = null;
     advanceStateRevision(`surface_recovery_exit:${reason}`);
+    persist();
+    return true;
+}
+
+// SITE ESTABLISHMENT — from choosing a site to the first block physically in it.
+//
+// That window used to be defenceless. A site was recorded, then a night hold, a
+// flee, a death or a surface recovery moved the body, and the next build_house
+// abandoned the plan for being more than 64 blocks away. Three cabins in one run
+// were abandoned that way at 0/80, each replaced by another site that met the same
+// end. Distance is the SYMPTOM of displacement, not evidence that a site is bad.
+//
+// So the episode persists, survives restarts, and can only be exhausted by bounded,
+// repeated failure to actually get back — never by being far away.
+export function beginSiteEstablishment(anchor, blueprint = null, reason = 'site_selected') {
+    const site = finitePoint(anchor);
+    if (!site) return null;
+    const existing = state.siteEstablishment;
+    if (existing && existing.anchor
+        && existing.anchor.x === site.x && existing.anchor.y === site.y
+        && existing.anchor.z === site.z) {
+        return getSiteEstablishment();
+    }
+    state.siteEstablishment = {
+        anchor: site,
+        blueprint: blueprint ? String(blueprint) : null,
+        enteredAt: Date.now(),
+        reason: String(reason),
+        returnAttempts: 0,
+        lastAttemptReason: null,
+        lastReachedAt: Date.now()
+    };
+    advanceStateRevision('site_establishment_enter');
+    persist();
+    return getSiteEstablishment();
+}
+
+export function getSiteEstablishment() {
+    return state.siteEstablishment
+        ? JSON.parse(JSON.stringify(state.siteEstablishment))
+        : null;
+}
+
+// One genuine attempt to stand at the site again. Reaching it clears the budget:
+// the body proved the site is reachable, so the next displacement starts fresh.
+export function recordSiteReturnAttempt({ reached = false, reason = null } = {}) {
+    const episode = state.siteEstablishment;
+    if (!episode) return false;
+    if (reached) {
+        episode.returnAttempts = 0;
+        episode.lastAttemptReason = null;
+        episode.lastReachedAt = Date.now();
+    } else {
+        episode.returnAttempts = (episode.returnAttempts ?? 0) + 1;
+        episode.lastAttemptReason = reason ? String(reason) : 'unreachable';
+        episode.lastAttemptAt = Date.now();
+    }
+    persist();
+    return true;
+}
+
+// The gate-facing view: active, plus where the commitment is.
+export function siteEstablishmentPhase() {
+    const episode = state.siteEstablishment;
+    return episode
+        ? { active: true, anchor: { ...episode.anchor }, blueprint: episode.blueprint }
+        : { active: false };
+}
+
+export function siteEstablishmentExhausted() {
+    const episode = state.siteEstablishment;
+    return !!episode && (episode.returnAttempts ?? 0) >= SITE_RETURN_ATTEMPT_LIMIT;
+}
+
+export function endSiteEstablishment(reason = 'first_verified_placement') {
+    if (!state.siteEstablishment) return false;
+    state.lastSiteEstablishment = {
+        ...state.siteEstablishment, endedAt: Date.now(), reason
+    };
+    state.siteEstablishment = null;
+    advanceStateRevision(`site_establishment_exit:${reason}`);
     persist();
     return true;
 }
