@@ -235,11 +235,16 @@ export function createFoodSearchNavigator({
     now = () => Date.now(),
     blockedSectors = [],
     onReject = null,
-    onSuppress = null
+    onSuppress = null,
+    onExhausted = null
 } = {}) {
     let nextIndex = 0;
     let target = null;
     let anchor = null;
+    // When every sector is cooling down there is nothing to rotate to. Rotating
+    // anyway is what produced 424 blocked-sector suppressions and a null target the
+    // callers then dereferenced.
+    let exhaustedUntil = 0;
     const blocked = new Map();
     for (const entry of blockedSectors ?? []) {
         if (Number.isInteger(entry?.sector) && entry.until > now()) {
@@ -262,14 +267,23 @@ export function createFoodSearchNavigator({
         onSuppress?.(sector);
         return true;
     };
-    return {
+    const earliestReopen = () => {
+        const pending = [...blocked.values()].filter(until => until > now());
+        return pending.length ? Math.min(...pending) : now();
+    };
+    const navigator = {
         begin(origin) {
             if (anchor && Math.hypot(anchor.x - origin.x, anchor.z - origin.z) > 32) {
                 nextIndex = 0;
                 target = null;
+                exhaustedUntil = 0;      // new ground, fresh cycle
             }
             anchor = { x: origin.x, z: origin.z };
             if (!target) {
+                // Stop rotating while the whole cycle is cooling down, rather than
+                // rescanning eight blocked sectors on every call.
+                if (now() < exhaustedUntil) return null;
+                exhaustedUntil = 0;
                 for (let attempt = 0; attempt < FOOD_ROUTE_EQUIVALENT_SECTORS; attempt++) {
                     const candidate = foodSearchWaypoint(origin, nextIndex++, baseRadius, ringStep);
                     if (!sectorBlocked(origin, candidate)) {
@@ -277,9 +291,33 @@ export function createFoodSearchNavigator({
                         break;
                     }
                 }
+                if (!target) {
+                    exhaustedUntil = earliestReopen();
+                    // One terminal event for the whole cycle, not one per attempt.
+                    onExhausted?.({
+                        reason: 'sector_cycle_exhausted',
+                        retryAt: exhaustedUntil,
+                        sectorsBlocked: [...blocked.keys()]
+                    });
+                }
             }
             return target ? { ...target } : null;
         },
+        // Typed alternative to begin(): callers get a reason instead of a null they
+        // have to remember to check. Every live crash was a forgotten null check.
+        nextTarget(origin) {
+            const found = navigator.begin(origin);
+            if (found) return { ok: true, target: found, reason: null };
+            return {
+                ok: false,
+                target: null,
+                reason: navigator.exhausted() ? 'sector_cycle_exhausted' : 'no_reachable_sector',
+                retryAt: exhaustedUntil || now()
+            };
+        },
+        exhausted() { return !target && now() < exhaustedUntil; },
+        retryAt() { return exhaustedUntil; },
+        resetCycle() { exhaustedUntil = 0; nextIndex = 0; target = null; },
         current() { return target ? { ...target } : null; },
         reached(position, tolerance = 10) {
             return !!target && !!position
@@ -298,9 +336,74 @@ export function createFoodSearchNavigator({
             return !!anchor && !!destination && sectorBlocked(anchor, destination);
         },
         blockedCount: () => [...blocked.values()].filter(until => until > now()).length,
-        complete() { target = null; },
+        complete() { target = null; exhaustedUntil = 0; },
         index: () => nextIndex
     };
+    return navigator;
+}
+
+// Can this command actually be carried out with the arguments it carries?
+//
+// An explore that was produced by food-sector rotation is a journey to a specific
+// place; without coordinates there is nothing to execute, and the live agent spent
+// eighteen minutes re-affirming exactly that. Free wandering and survival-recovery
+// travel legitimately carry no destination, so they are not caught here.
+export function intentArgsExecutable(action, args = {}) {
+    if (action !== 'explore') return true;
+    if (args?.sectorSearch !== true) return true;
+    return Number.isFinite(args?.x) && Number.isFinite(args?.z);
+}
+
+// How many times the same intent may be re-affirmed without the body physically
+// moving before it is declared stuck.
+export const EQUIVALENT_REFRESH_LIMIT = 3;
+export const EQUIVALENT_REFRESH_MIN_PROGRESS = 1;
+
+// A refresh is only harmless while something is actually happening. Live, an explore
+// intent with no destination was judged equivalent to itself 751 times: the control
+// log filled up, the ledger recorded nothing for eighteen minutes, and no subsystem
+// could tell the difference between "still walking there" and "wedged".
+export function createEquivalentRefreshBudget({
+    limit = EQUIVALENT_REFRESH_LIMIT,
+    minProgress = EQUIVALENT_REFRESH_MIN_PROGRESS
+} = {}) {
+    let key = null;
+    let count = 0;
+    let anchor = null;
+    return {
+        record(semanticKey, position = null) {
+            const moved = anchor && position
+                ? Math.hypot(position.x - anchor.x, position.z - anchor.z)
+                : Infinity;
+            if (semanticKey !== key || moved >= minProgress) {
+                key = semanticKey;
+                count = 1;
+                anchor = position ? { x: position.x, z: position.z } : null;
+                return { exhausted: false, count };
+            }
+            count++;
+            return { exhausted: count > limit, count };
+        },
+        reset() { key = null; count = 0; anchor = null; }
+    };
+}
+
+// Why an intent switch was accepted. `force` only means "skip the dwell timer" — it
+// says nothing about priority, so labelling every forced switch a preemption made
+// routine food-sector rotation read like an emergency in the control log.
+export function transitionReason({
+    force = false,
+    priority = 0,
+    activePriority = 0,
+    replanReason = null,
+    sameTierTactical = null,
+    protectedHoldRequest = false
+} = {}) {
+    if (sameTierTactical) return `same_tier_tactical_replacement:${sameTierTactical}`;
+    if (protectedHoldRequest) return 'protected_mode_suspended_ordinary_survival';
+    if (priority > activePriority) return 'higher_priority_preemption';
+    if (replanReason) return String(replanReason);
+    return force ? 'forced_replan' : 'accepted';
 }
 
 export function foodOutlook(sectorsSearched = 0) {
@@ -819,6 +922,8 @@ export function startPlanner(bot, deps) {
     const actionClockTimer = setInterval(() => actionClock.sample(), 1000);
     actionClockTimer.unref?.();
     const huntCircuit = createHuntFailureCircuit();
+    // Bounds how long an unchanging intent may be re-affirmed without the body moving.
+    const refreshBudget = createEquivalentRefreshBudget();
     const immobility = createImmobilityDetector();
     const foodSearch = createFoodSearchNavigator({
         blockedSectors: failedFoodSectors(),
@@ -865,8 +970,68 @@ export function startPlanner(bot, deps) {
             && bot.entity.position.distanceTo(home) <= 48);
     }
 
+    // Never spreads a null sector into an intent. That spread is what produced an
+    // explore command with no destination, which then refreshed itself forever.
     function huntRecoveryArgs() {
-        return { ...(foodSearch.current() ?? foodSearch.begin(foodSearchOrigin())), safeGround: true };
+        const held = foodSearch.current() ?? foodSearch.nextTarget(foodSearchOrigin()).target;
+        return held
+            ? { x: held.x, z: held.z, sector: held.sector, safeGround: true }
+            : { safeGround: true, sectorSearch: false };
+    }
+
+    // The single place a food sector becomes an intent. Either a real destination is
+    // committed, or the cycle is declared exhausted once and the broken explore is
+    // cleared so the spine can choose shelter, a hold, or a later retry.
+    function rotateFoodSector(replanReason = 'target_invalidated') {
+        const outcome = foodSearch.nextTarget(foodSearchOrigin());
+        if (outcome.ok) {
+            console.log(`🧭 Food search sector selected: X:${outcome.target.x} Z:${outcome.target.z}`);
+            setIntent('explore', {
+                x: outcome.target.x, z: outcome.target.z,
+                sector: outcome.target.sector, safeGround: true, sectorSearch: true
+            }, null, { force: true, source: 'survival_spine', replanReason });
+            return outcome.target;
+        }
+        console.log(`SECTOR_EXHAUSTED ${JSON.stringify({
+            reason: outcome.reason,
+            retryAt: outcome.retryAt,
+            retryInMs: Math.max(0, outcome.retryAt - Date.now())
+        })}`);
+        clearInvalidIntent(outcome.reason);
+        // The hunt circuit must not stay open on a search that cannot continue,
+        // or the spine keeps demanding the relocation this just abandoned.
+        huntCircuit.completeRecovery({ preyVisible: false });
+        return null;
+    }
+
+    // Terminate an intent that can no longer be executed: drop the arguments, release
+    // navigation, and advance the revision so the next planner cycle recomputes from
+    // the world rather than resuming a broken command.
+    function clearInvalidIntent(reason = 'target_invalidated') {
+        const cleared = intent.action;
+        interruptNavigation(bot, {
+            requester: 'planner:clear_invalid_intent',
+            priority: NAV_PRIORITY.PLANNER,
+            reason
+        });
+        intent.action = 'idle';
+        intent.args = {};
+        intent.sig = null;
+        intent.decisionId = null;
+        intent.version++;
+        intent.meta = {
+            action: 'idle', source: 'planner', priority: INTENT_PRIORITY.GENERAL,
+            createdAt: Date.now(), createdRevision: currentStateRevision(),
+            expiresAt: Date.now() + 30000,
+            semanticKey: intentSemanticKey('idle', {})
+        };
+        refreshBudget.reset();
+        lastSwitchAt = Date.now();
+        advanceStateRevision(reason);
+        console.log(`CONTROL ${JSON.stringify({
+            from: cleared, to: 'idle', source: 'planner',
+            accepted: true, reason
+        })}`);
     }
 
     function shouldFinishHomeBeforeHunt() {
@@ -904,7 +1069,10 @@ export function startPlanner(bot, deps) {
         stateRevision = currentStateRevision(),
         expiresAt = action === 'flee' ? Date.now() + 6000 : Date.now() + 30000,
         threatExists = true,
-        tacticalTelemetry = null
+        tacticalTelemetry = null,
+        // Why the caller is replanning, when it knows. `force` alone only means
+        // "skip the dwell timer" and must not be reported as a preemption.
+        replanReason = null
     } = {}) {
         const nextArgs = args || {};
         const priority = intentPriorityFor(action, source);
@@ -962,6 +1130,25 @@ export function startPlanner(bot, deps) {
             if (!intentRefreshable(nextMeta)) {
                 incrementControlMetric('equivalentIntentsSuppressed');
                 transition.reason = 'equivalent_intent_not_refreshable';
+                return false;
+            }
+            // A sector search that lost its destination is not refreshable — the
+            // command cannot be executed, so re-affirming it only hides that.
+            if (!intentArgsExecutable(action, nextArgs)) {
+                incrementControlMetric('equivalentIntentsSuppressed');
+                transition.reason = 'equivalent_refresh_missing_required_args';
+                console.log(`CONTROL ${JSON.stringify(transition)}`);
+                clearInvalidIntent('target_invalidated');
+                return false;
+            }
+            // ...and refreshing forever while the body has not moved is the soft-lock
+            // itself: 751 suppressed refreshes, eighteen minutes, no action executed.
+            const budget = refreshBudget.record(nextMeta.semanticKey, bot.entity?.position);
+            if (budget.exhausted) {
+                incrementControlMetric('equivalentIntentsSuppressed');
+                transition.reason = 'failed_no_progress';
+                console.log(`CONTROL ${JSON.stringify({ ...transition, refreshes: budget.count })}`);
+                clearInvalidIntent('failed_no_progress');
                 return false;
             }
             intent.meta = { ...intent.meta, ...nextMeta, createdAt: intent.meta.createdAt };
@@ -1058,11 +1245,13 @@ export function startPlanner(bot, deps) {
         // stamps the fresh id synchronously after an LLM-driven setIntent.
         intent.decisionId = null;
         intent.version++;
+        refreshBudget.reset();
         transition.accepted = true;
-        transition.reason = sameTierTactical.allowed
-            ? `same_tier_tactical_replacement:${sameTierTactical.reason}`
-            : protectedHoldRequest ? 'protected_mode_suspended_ordinary_survival'
-                : force ? 'higher_priority_preemption' : 'accepted';
+        transition.reason = transitionReason({
+            force, priority, activePriority, replanReason,
+            sameTierTactical: sameTierTactical.allowed ? sameTierTactical.reason : null,
+            protectedHoldRequest
+        });
         if (force) incrementControlMetric('preemptionsBySource', source);
         console.log(`CONTROL ${JSON.stringify(transition)}`);
         return true;
@@ -1243,8 +1432,7 @@ export function startPlanner(bot, deps) {
                     if (foodSearch.current()) {
                         foodSearch.rejectCurrent('empty_food_sector');
                     }
-                    const target = foodSearch.begin(foodSearchOrigin());
-                    console.log(`🧭 Food search sector selected: X:${target.x} Z:${target.z}`);
+                    rotateFoodSector('empty_food_sector');
                 }
             }
             if (act === 'mine_stone' && actualAction === 'mine_stone' && actionRanToOutcome) {
@@ -1253,8 +1441,10 @@ export function startPlanner(bot, deps) {
                 if (productive) {
                     terrainSearch.complete();
                 } else if (isOpen && !wasOpen) {
-                    const target = terrainSearch.begin(foodSearchOrigin());
-                    console.log(`🧭 Dry-ground mining sector selected: X:${target.x} Z:${target.z}`);
+                    const chosen = terrainSearch.nextTarget(foodSearchOrigin());
+                    console.log(chosen.ok
+                        ? `🧭 Dry-ground mining sector selected: X:${chosen.target.x} Z:${chosen.target.z}`
+                        : `🧭 No dry-ground mining sector available (${chosen.reason}).`);
                 }
             }
             if (act === 'explore' && huntCircuit.isOpen()) {
@@ -1262,9 +1452,8 @@ export function startPlanner(bot, deps) {
                     const rejected = foodSearch.rejectCurrent(
                         actionResult.reason ?? 'water boundary'
                     );
-                    const next = foodSearch.begin(foodSearchOrigin());
-                    console.log(`🧭 Water-blocked food sector ${rejected?.sector ?? 'unknown'} cooled down — rotating immediately to X:${next?.x ?? '?'} Z:${next?.z ?? '?'}.`);
-                    setIntent('explore', { ...next, safeGround: true }, null, { force: true });
+                    console.log(`🧭 Water-blocked food sector ${rejected?.sector ?? 'unknown'} cooled down.`);
+                    rotateFoodSector('target_invalidated');
                 }
                 const preyVisible = !needsSurfaceRecovery(bot) && !!nearestVisibleEntity(bot,
                     e => isEligibleFoodPreyNow(bot, e)
@@ -1552,9 +1741,8 @@ export function startPlanner(bot, deps) {
                             }
                             const previous = foodSearch.current();
                             foodSearch.rejectCurrent('navigation_no_progress');
-                            const next = foodSearch.begin(foodSearchOrigin());
-                            console.log(`🧭 Food-search route blocked near X:${previous?.x} Z:${previous?.z} — trying sector X:${next.x} Z:${next.z}.`);
-                            setIntent('explore', { ...next, safeGround: true }, null, { force: true });
+                            console.log(`🧭 Food-search route blocked near X:${previous?.x ?? '?'} Z:${previous?.z ?? '?'}.`);
+                            rotateFoodSector('target_invalidated');
                             continue;
                         }
                         if (act === 'build_shelter' && isHostileTime(bot)) {

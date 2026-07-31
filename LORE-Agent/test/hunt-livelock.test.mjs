@@ -202,7 +202,11 @@ test('a no-progress hunt feeds the repeated-failure circuit (wiring)', async () 
     const src = await fs.readFile(new URL('../lib/planner.js', import.meta.url), 'utf8');
     assert.match(src, /actionResult\.status === ACTION_STATUS\.NO_PROGRESS/);
     assert.match(src, /huntCircuit\.record\(productive\)/);
-    assert.match(src, /foodSearch\.begin/);
+    // Sector selection goes through one guarded helper now. The direct
+    // foodSearch.begin() calls this used to pin are exactly what returned null and
+    // got dereferenced — see null-explore-softlock.test.mjs.
+    assert.match(src, /rotateFoodSector\(/);
+    assert.match(src, /foodSearch\.nextTarget\(/);
 });
 
 test('fish capture approaches, attacks directly, and sweeps drops (wiring)', async () => {

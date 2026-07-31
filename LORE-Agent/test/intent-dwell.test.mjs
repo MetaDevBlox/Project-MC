@@ -30,8 +30,12 @@ test('an identical intent is not a new motor command, but changed args are', () 
 
 test('planner records only accepted intent changes and preserves identical runs (wiring)', async () => {
     const src = await fs.readFile(new URL('../lib/planner.js', import.meta.url), 'utf8');
-    const sameGuard = src.indexOf('if (isSameIntent(intent.action, intent.args, action, nextArgs)) return false');
-    const versionBump = src.indexOf('intent.version++');
+    // Scoped to setIntent. Other functions legitimately bump the version — clearing
+    // an unexecutable intent is one — and the invariant being pinned here is about
+    // the accept path inside setIntent, not about the first bump in the file.
+    const setIntentBody = src.slice(src.indexOf('function setIntent('));
+    const sameGuard = setIntentBody.indexOf('if (isSameIntent(intent.action, intent.args, action, nextArgs)) return false');
+    const versionBump = setIntentBody.indexOf('intent.version++');
     assert.ok(sameGuard >= 0 && sameGuard < versionBump,
         'identical commands must exit before the running intent version changes');
 
