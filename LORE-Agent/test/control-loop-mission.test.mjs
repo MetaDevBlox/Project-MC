@@ -260,12 +260,14 @@ test('contradictory lessons are rejected and grounded ones remain tentative', ()
 });
 
 test('navigation intent hierarchy is strictly ordered', () => {
-    assert.equal(INTENT_PRIORITY.DROWNING, INTENT_PRIORITY.SUFFOCATION);
+    // SUFFOCATION and CONSTRUCTION were duplicate names for DROWNING and
+    // COMMITTED_CONSTRUCTION that no source ever resolved to; the survivors carry
+    // the same ordering.
     assert.ok(INTENT_PRIORITY.IMMEDIATE_THREAT > INTENT_PRIORITY.SHELTER_BREACH);
     assert.ok(INTENT_PRIORITY.SHELTER_BREACH > INTENT_PRIORITY.NIGHT_HOLD);
     assert.ok(INTENT_PRIORITY.FOOD_RECOVERY > INTENT_PRIORITY.NIGHT_HOLD);
-    assert.ok(INTENT_PRIORITY.NIGHT_HOLD > INTENT_PRIORITY.CONSTRUCTION);
-    assert.ok(INTENT_PRIORITY.CONSTRUCTION > INTENT_PRIORITY.GENERAL);
+    assert.ok(INTENT_PRIORITY.NIGHT_HOLD > INTENT_PRIORITY.COMMITTED_CONSTRUCTION);
+    assert.ok(INTENT_PRIORITY.COMMITTED_CONSTRUCTION > INTENT_PRIORITY.GENERAL);
 });
 
 test('intentional hold periods never count as no-progress loops', () => {

@@ -91,7 +91,7 @@ test('canonical readiness agrees with house affordance and spine dependency', ()
     });
     assert.equal(blocked.canBuildHouse, false);
     assert.deepEqual(blocked.buildHouseBlockedBy,
-        ['food_reserve_low', 'hunger_below_regeneration']);
+        ['food_reserve_low', 'hunger_low']);
     assert.equal(readinessDependencyAction(blocked).action, 'idle');
     assert.equal(actionAffordance({
         hasHome: false, underground: false, placeableBlocks: 27,

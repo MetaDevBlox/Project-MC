@@ -10,7 +10,7 @@ import {
 } from './actions.js';
 import { buildableStock } from './materials.js';
 import { getHome } from './stats.js';
-import { readinessDependencyAction } from './survival-control.js';
+import { readinessDependencyAction, SURVIVAL_THRESHOLDS } from './survival-control.js';
 
 const TICK_MS = 10000;
 // Minimum stock for one persistent construction pass. This is not the cost of a
@@ -551,7 +551,8 @@ const STANDARDS = [
         // Tying the standard to real risk makes the need reactive: it returns the
         // moment satiation actually drops.
         id: 'food',
-        met: b => edibleCount(b) >= 8 || (b.food ?? 0) >= 18,
+        met: b => edibleCount(b) >= SURVIVAL_THRESHOLDS.FOOD_RESERVE
+            || (b.food ?? 0) >= SURVIVAL_THRESHOLDS.REGENERATION_FOOD,
         needLine: 'Need: food stock low and getting hungry — hunt_food while it is safe (animals are on the SURFACE; if you are underground you must go up first).',
         canCloseNow: () => false
     },

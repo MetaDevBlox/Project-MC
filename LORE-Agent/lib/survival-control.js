@@ -25,17 +25,20 @@ export const INTENT_PRIORITY = Object.freeze({
     // hunger, nightfall or a creeper.
     SITE_ESTABLISHMENT: 30,
     COMMITTED_CONSTRUCTION: 35,
-    CONSTRUCTION: 35,
     NIGHT_HOLD: 50,
     SURVIVAL_SPINE: 60,
     FOOD_RECOVERY: 60,
     SHELTER_BREACH: 60,
     COMBAT_FLEE: 70,
-    CRITICAL_ESCAPE: 70,
     IMMEDIATE_THREAT: 70,
-    SUFFOCATION: 100,
     DROWNING: 100
 });
+
+// What it actually takes to interrupt a night hold. The table above says 50, which
+// invites the reading that the survival spine at 60 can pull the body out of cover
+// to go hunting — it cannot, and should not: food is not fixable at night. The gate
+// has always demanded COMBAT_FLEE; naming it stops the number from lying.
+export const NIGHT_HOLD_INTERRUPT_FLOOR = 70;
 
 export const TRANSACTION_MODE = Object.freeze({
     SKILL_AUTHORING: 'SKILL_AUTHORING',
@@ -46,7 +49,12 @@ export const TRANSACTION_MODE = Object.freeze({
 export const SURVIVAL_THRESHOLDS = Object.freeze({
     FOOD_RESERVE: 3,
     SAFE_HEALTH: 16,
-    REGENERATION_FOOD: 18
+    REGENERATION_FOOD: 18,
+    // Deliberately below the hunger the eating policy drives at. When the two were
+    // both 18 the body sat exactly on the boundary and the construction gate opened
+    // and shut on every bite — two different refusal reasons seconds apart in the
+    // live log. A working body builds; a hungry one eats first.
+    CONSTRUCTION_HUNGER: 14
 });
 
 // One shared construction readiness contract. The spine, prompt affordances and
@@ -65,8 +73,8 @@ export function survivalReadiness({
     if (foodReserve < SURVIVAL_THRESHOLDS.FOOD_RESERVE) {
         buildHouseBlockedBy.push('food_reserve_low');
     }
-    if (hunger < SURVIVAL_THRESHOLDS.REGENERATION_FOOD) {
-        buildHouseBlockedBy.push('hunger_below_regeneration');
+    if (hunger < SURVIVAL_THRESHOLDS.CONSTRUCTION_HUNGER) {
+        buildHouseBlockedBy.push('hunger_low');
     }
     if (health < SURVIVAL_THRESHOLDS.SAFE_HEALTH) {
         buildHouseBlockedBy.push('health_low');
@@ -93,10 +101,10 @@ export function readinessDependencyAction(readiness = {}) {
     if (reasons.has('unsafe_daylight')) {
         return { action: 'idle', args: { survivalDependency: 'wait_for_safe_exit' }, reason: 'waiting for a safe daylight construction window' };
     }
-    if (reasons.has('hunger_below_regeneration') && (readiness.foodReserve ?? 0) > 0) {
+    if (reasons.has('hunger_low') && (readiness.foodReserve ?? 0) > 0) {
         return { action: 'idle', args: { survivalDependency: 'eat_existing_food' }, reason: 'eating held food before beginning committed construction' };
     }
-    if (reasons.has('food_reserve_low') || reasons.has('hunger_below_regeneration')) {
+    if (reasons.has('food_reserve_low') || reasons.has('hunger_low')) {
         return { action: 'hunt_food', args: { survivalDependency: 'acquire_food_reserve' }, reason: 'securing a food reserve before beginning committed construction' };
     }
     if (reasons.has('health_low')) {
@@ -416,7 +424,7 @@ export function controlProposalAllowed({
     const shelterBreachResponse = source === 'reflex:shelter'
         || source === 'self-preservation:shelter';
     if (nightHoldActive && source !== 'night_hold'
-        && priority < INTENT_PRIORITY.COMBAT_FLEE && !shelterBreachResponse) {
+        && priority < NIGHT_HOLD_INTERRUPT_FLOOR && !shelterBreachResponse) {
         return { allowed: false, reason: 'protected_night_hold' };
     }
     if (transaction && priority <= transaction.priority) {
