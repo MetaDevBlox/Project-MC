@@ -1943,8 +1943,7 @@ export function startPlanner(bot, deps) {
                         if (intent.action !== 'idle' || intent.meta?.source !== 'night_hold') {
                             setIntent('idle', {}, null, {
                                 force: true,
-                                source: 'night_hold',
-                                priority: INTENT_PRIORITY.NIGHT_HOLD
+                                source: 'night_hold'
                             });
                         }
                         status.lastPlan = {
@@ -2240,7 +2239,6 @@ export function startPlanner(bot, deps) {
                         {
                             force: directive.force === true,
                             source: 'survival_spine',
-                            priority: intentPriorityFor(directive.action, 'survival_spine'),
                             stateRevision: currentStateRevision()
                         }
                     );
@@ -2485,7 +2483,6 @@ Reply with ONLY this JSON object — no prose before or after it:
                 // promises. A dwell-held or identical plan did not cause behavior.
                 if (!setIntent(plan.action, plan.args, sig, {
                     source: 'model',
-                    priority: intentPriorityFor(plan.action, 'model'),
                     stateRevision: planStateRevision
                 })) {
                     console.log(`🧠 Plan ${plan.action} was not applied; current intent continues.`);

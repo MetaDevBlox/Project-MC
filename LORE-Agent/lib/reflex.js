@@ -5,9 +5,7 @@ import {
     eatForRecovery, invItem, EDIBLE,
     isSealedIn, isProtectedShelter, needsSurfaceRecovery
 } from './actions.js';
-import {
-    INTENT_PRIORITY, currentStateRevision, isNightHoldActive
-} from './survival-control.js';
+import { currentStateRevision, isNightHoldActive } from './survival-control.js';
 
 // Pure per-tick emergency decision for the low-health recovery program.
 //
@@ -81,7 +79,6 @@ export function startReflexes(bot, mind) {
             mind?.setIntent('build_shelter', {}, null, {
                 force: true,
                 source: 'self-preservation:spawn',
-                priority: INTENT_PRIORITY.SHELTER_BREACH,
                 stateRevision: currentStateRevision()
             });
             return;
@@ -102,7 +99,6 @@ export function startReflexes(bot, mind) {
             }, null, {
                 force: true,
                 source: 'self-preservation:health',
-                priority: INTENT_PRIORITY.IMMEDIATE_THREAT,
                 stateRevision: currentStateRevision(),
                 expiresAt: Date.now() + 6000,
                 threatExists: !!threat,
@@ -122,7 +118,6 @@ export function startReflexes(bot, mind) {
             const changed = mind?.setIntent('build_shelter', {}, null, {
                 force: true,
                 source: 'self-preservation:shelter',
-                priority: INTENT_PRIORITY.SHELTER_BREACH,
                 stateRevision: currentStateRevision()
             });
             if (changed) console.warn(`🚨 SELF-PRESERVATION: health ${bot.health.toFixed(1)} — sheltering to eat and heal.`);
@@ -148,7 +143,6 @@ export function startReflexes(bot, mind) {
             const changed = mind?.setIntent('hunt_food', {}, null, {
                 force: true,
                 source: 'self-preservation:food',
-                priority: INTENT_PRIORITY.FOOD_RECOVERY,
                 stateRevision: currentStateRevision()
             });
             if (changed) console.warn(`🚨 SELF-PRESERVATION: health ${bot.health.toFixed(1)} and no food — hunting is the priority.`);

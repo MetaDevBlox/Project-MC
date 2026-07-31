@@ -17,7 +17,7 @@ import {
     canHarvestBlock, isGravityBlockName
 } from './actions.js';
 import {
-    isNightHoldActive, incrementControlMetric, INTENT_PRIORITY,
+    isNightHoldActive, incrementControlMetric,
     currentStateRevision, recordHostileHotspot
 } from './survival-control.js';
 const { goals } = pathfinderPkg;
@@ -599,7 +599,6 @@ export function startBrainstem(bot, mind) {
         const changed = mind?.setIntent?.(action, threatArgs, null, {
             force: true,
             source: `brainstem:${kind}`,
-            priority: INTENT_PRIORITY.IMMEDIATE_THREAT,
             stateRevision: currentStateRevision(),
             expiresAt: Date.now() + 6000,
             threatExists: true,
