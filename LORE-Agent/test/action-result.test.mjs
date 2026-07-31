@@ -92,24 +92,92 @@ test('entity deltas preserve which observed entities appeared and disappeared', 
     assert.equal(delta.appeared[0].name, 'Steve');
 });
 
-test('block observation is scoped to one action and capped', () => {
+function observedBot(position = { x: 0, y: 64, z: 0 }) {
     const bot = new EventEmitter();
-    const observer = observeBlockChanges(bot, 1);
+    bot.entity = { position };
+    return bot;
+}
+
+function updateAt(bot, x, y, z, from = 'stone', to = 'air') {
     bot.emit('blockUpdate',
-        { name: 'stone', position: { x: 1, y: 2, z: 3 } },
-        { name: 'air', position: { x: 1, y: 2, z: 3 } });
-    bot.emit('blockUpdate',
-        { name: 'dirt', position: { x: 2, y: 2, z: 3 } },
-        { name: 'air', position: { x: 2, y: 2, z: 3 } });
+        { name: from, position: { x, y, z } },
+        { name: to, position: { x, y, z } });
+}
+
+test('block observation is scoped to one action and capped', () => {
+    const bot = observedBot();
+    const observer = observeBlockChanges(bot, { cap: 1 });
+    updateAt(bot, 1, 64, 3, 'stone', 'air');
+    updateAt(bot, 2, 64, 3, 'dirt', 'air');
     const changes = observer.stop();
-    bot.emit('blockUpdate',
-        { name: 'grass_block', position: { x: 3, y: 2, z: 3 } },
-        { name: 'air', position: { x: 3, y: 2, z: 3 } });
+    updateAt(bot, 3, 64, 3, 'grass_block', 'air');
 
     assert.deepEqual(changes, [{
-        position: { x: 1, y: 2, z: 3 }, from: 'stone', to: 'air'
+        position: { x: 1, y: 64, z: 3 }, from: 'stone', to: 'air', evidence: 'nearby'
     }]);
     assert.equal(observer.stop().length, 1, 'stopping twice is safe and records nothing later');
+});
+
+test('a confirmed dig is retained even when the cap is already full of distant updates', () => {
+    const bot = observedBot();
+    const observer = observeBlockChanges(bot, { cap: 2 });
+    // Cave vines growing hundreds of blocks away: real world updates, no relevance.
+    updateAt(bot, 400, -30, 400, 'air', 'cave_vines');
+    updateAt(bot, 380, -20, 390, 'air', 'cave_vines');
+    updateAt(bot, 370, -10, 380, 'air', 'cave_vines');
+    // ...and then LORE actually breaks a block under its own feet.
+    updateAt(bot, 1, 63, 0, 'dark_oak_log', 'air');
+    bot.emit('diggingCompleted', { name: 'air', position: { x: 1, y: 63, z: 0 } });
+
+    const changes = observer.stop();
+    const own = changes.filter(change => change.evidence === 'self');
+    assert.equal(own.length, 1, "LORE's own dig must survive the cap");
+    assert.deepEqual(own[0].position, { x: 1, y: 63, z: 0 });
+    assert.equal(own[0].from, 'dark_oak_log', 'pairing with the block update keeps the old block name');
+});
+
+test('a confirmed placement is recorded even when no generic block update arrives', () => {
+    const bot = observedBot();
+    const observer = observeBlockChanges(bot, { cap: 8 });
+    bot.emit('blockPlaced',
+        { name: 'air', position: { x: 2, y: 64, z: 2 } },
+        { name: 'cobblestone', position: { x: 2, y: 64, z: 2 } });
+
+    const changes = observer.stop();
+    assert.equal(changes.length, 1);
+    assert.deepEqual(changes[0], {
+        position: { x: 2, y: 64, z: 2 }, from: 'air', to: 'cobblestone', evidence: 'self'
+    });
+});
+
+test('changes inside the active construction area outrank distant world updates', () => {
+    const bot = observedBot({ x: 0, y: 64, z: 0 });
+    const observer = observeBlockChanges(bot, {
+        cap: 2,
+        area: { min: { x: 100, y: 70, z: 100 }, max: { x: 104, y: 73, z: 104 } }
+    });
+    updateAt(bot, 400, -30, 400, 'air', 'cave_vines');
+    updateAt(bot, 401, -30, 401, 'air', 'cave_vines');
+    updateAt(bot, 102, 71, 102, 'air', 'cobblestone');
+
+    const changes = observer.stop();
+    assert.equal(changes.length, 2);
+    assert.ok(changes.some(change => change.evidence === 'target'),
+        'a change in the build footprint must be kept');
+    assert.ok(!changes.every(change => change.evidence === 'distant'),
+        'distant vine growth must not crowd out the build site');
+});
+
+test('unrelated distant updates are dropped before nearby ones', () => {
+    const bot = observedBot();
+    const observer = observeBlockChanges(bot, { cap: 1 });
+    updateAt(bot, 500, 40, 500, 'air', 'vine');
+    updateAt(bot, 3, 64, 1, 'grass_block', 'dirt');
+
+    const changes = observer.stop();
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].evidence, 'nearby',
+        'the change beside the body is the one worth keeping');
 });
 
 test('executeAction returns a typed precondition result when the bot is not spawned', async () => {

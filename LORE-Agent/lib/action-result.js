@@ -190,27 +190,147 @@ export function entityDeltas(before = {}, after = {}) {
     return { appeared, disappeared };
 }
 
-// Observe block changes only for the duration of one action. The cap prevents a
-// large environmental update from bloating a ledger row. These are observations,
-// not automatic claims that LORE caused every change.
-export function observeBlockChanges(bot, cap = 64) {
-    const changes = [];
+// How near a change has to be to count as part of what the agent was doing.
+export const NEARBY_EVIDENCE_RADIUS = 24;
+// A ceiling on confirmed self-changes, purely so a pathological run cannot grow the
+// row without bound. Far above any real batch (construction places 24 at a time).
+export const SELF_EVIDENCE_CEILING = 512;
+
+// Ordered weakest-last: eviction always takes from the end of this list.
+export const BLOCK_EVIDENCE_TIERS = Object.freeze(['self', 'target', 'nearby', 'distant']);
+
+function blockKey(position) {
+    return position && [position.x, position.y, position.z].every(Number.isFinite)
+        ? `${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`
+        : null;
+}
+
+export function insideEvidenceArea(position, area) {
+    if (!area?.min || !area?.max || !position) return false;
+    return ['x', 'y', 'z'].every(axis => {
+        const value = position[axis];
+        return Number.isFinite(value)
+            && value >= Math.min(area.min[axis], area.max[axis])
+            && value <= Math.max(area.min[axis], area.max[axis]);
+    });
+}
+
+// `self` is reserved for changes Mineflayer CONFIRMED this bot caused —
+// diggingCompleted and blockPlaced. Proximity is suggestive, never proof, so a
+// change beside the body that nothing confirmed is only ever `nearby`.
+export function classifyBlockChange(position, {
+    confirmedSelf = new Set(), distance = null, area = null
+} = {}) {
+    if (confirmedSelf.has(blockKey(position))) return 'self';
+    if (insideEvidenceArea(position, area)) return 'target';
+    if (Number.isFinite(distance) && distance <= NEARBY_EVIDENCE_RADIUS) return 'nearby';
+    return 'distant';
+}
+
+// Observe block changes only for the duration of one action.
+//
+// 'blockUpdate' fires for the WHOLE loaded world, so a plain first-N cap filled a
+// ledger row with cave vines growing at Y-30 four hundred blocks away while evicting
+// the three digs the action was actually judged on — a live gather_wood row carried
+// ~60 changes of which 3 were LORE's. That pollutes outcome attribution, habits, and
+// every flight-recorder export downstream.
+//
+// So changes are ranked, not truncated in arrival order: confirmed digs and
+// placements are never evicted, the active build footprint comes next, then the
+// immediate surroundings, and unrelated distant churn is dropped first. Retained rows
+// stay in chronological order and carry the tier that kept them.
+export function observeBlockChanges(bot, options = {}) {
+    // Historic call shape: observeBlockChanges(bot, 64).
+    const { cap = 64, area = null } = typeof options === 'number' ? { cap: options } : options;
+    const observed = [];
+    const confirmedSelf = new Set();
+    // Confirmed events carry no `from` name (diggingCompleted reports only the new
+    // block), so they are held here and paired with the matching world update. When
+    // no update arrives at all, the confirmed event is still recorded on its own.
+    const confirmed = new Map();
+
+    const distanceFromBody = position => {
+        const body = bot?.entity?.position;
+        if (!body || !position) return null;
+        return Math.hypot(body.x - position.x, body.y - position.y, body.z - position.z);
+    };
+
     const onBlockUpdate = (oldBlock, newBlock) => {
-        if (changes.length >= cap) return;
-        const pos = newBlock?.position ?? oldBlock?.position;
-        changes.push({
-            position: positionSnapshot(pos),
+        const position = newBlock?.position ?? oldBlock?.position;
+        observed.push({
+            position: positionSnapshot(position),
             from: oldBlock?.name ?? null,
-            to: newBlock?.name ?? null
+            to: newBlock?.name ?? null,
+            key: blockKey(position),
+            distance: distanceFromBody(position)
         });
     };
+    const confirm = (position, from, to) => {
+        const key = blockKey(position);
+        if (!key || confirmedSelf.size >= SELF_EVIDENCE_CEILING) return;
+        confirmedSelf.add(key);
+        confirmed.set(key, { position: positionSnapshot(position), from, to });
+    };
+    const onDiggingCompleted = block => confirm(block?.position, null, block?.name ?? 'air');
+    const onBlockPlaced = (oldBlock, newBlock) => confirm(
+        newBlock?.position ?? oldBlock?.position,
+        oldBlock?.name ?? null,
+        newBlock?.name ?? null
+    );
+
     bot?.on?.('blockUpdate', onBlockUpdate);
+    bot?.on?.('diggingCompleted', onDiggingCompleted);
+    bot?.on?.('blockPlaced', onBlockPlaced);
+
     let stopped = false;
     return {
         stop() {
-            if (!stopped) bot?.off?.('blockUpdate', onBlockUpdate);
+            if (!stopped) {
+                bot?.off?.('blockUpdate', onBlockUpdate);
+                bot?.off?.('diggingCompleted', onDiggingCompleted);
+                bot?.off?.('blockPlaced', onBlockPlaced);
+            }
             stopped = true;
-            return changes.map(change => ({ ...change, position: { ...change.position } }));
+
+            const rows = observed.map((change, order) => ({
+                position: { ...change.position },
+                from: change.from,
+                to: change.to,
+                evidence: classifyBlockChange(change.position, {
+                    confirmedSelf, distance: change.distance, area
+                }),
+                key: change.key,
+                order
+            }));
+            // A confirmed dig or placement whose world update never arrived inside the
+            // window still happened, and is the most important row of all.
+            const seen = new Set(rows.filter(row => row.evidence === 'self').map(row => row.key));
+            let order = rows.length;
+            for (const [key, change] of confirmed) {
+                if (seen.has(key)) continue;
+                rows.push({
+                    position: { ...change.position },
+                    from: change.from,
+                    to: change.to,
+                    evidence: 'self',
+                    key,
+                    order: order++
+                });
+            }
+
+            const retained = [];
+            for (const tier of BLOCK_EVIDENCE_TIERS) {
+                for (const row of rows) {
+                    if (row.evidence !== tier) continue;
+                    // Confirmed self-evidence ignores the cap by design: the record of
+                    // what LORE physically did is the point of the row.
+                    if (tier !== 'self' && retained.length >= cap) break;
+                    retained.push(row);
+                }
+            }
+            return retained
+                .sort((a, b) => a.order - b.order)
+                .map(({ position, from, to, evidence }) => ({ position, from, to, evidence }));
         }
     };
 }

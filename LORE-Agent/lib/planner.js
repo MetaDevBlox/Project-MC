@@ -34,7 +34,9 @@ import { recordDecision, resolveDecision, cancelDecision } from './flight-record
 import {
     formatPeopleLine, formatStandingOffers, verifyCommitmentsNear, verifiedHomeOffer
 } from './people.js';
-import { siteState, listBlueprints, isProvisionalHome, completionNear } from './architecture.js';
+import {
+    siteState, listBlueprints, isProvisionalHome, completionNear, siteEvidenceArea
+} from './architecture.js';
 import { isProperMaterial, buildableStock } from './materials.js';
 import { FORAGE_SOURCES, FORAGE_RADIUS, ripeForageBlocks } from './forage.js';
 import path from 'node:path';
@@ -1093,7 +1095,9 @@ export function startPlanner(bot, deps) {
             const vitalsBefore = vitalSnapshot(bot);
             const deathsBefore = getDeathCount();
             const entitiesBefore = entitySnapshot(bot.entities);
-            const blockObserver = observeBlockChanges(bot);
+            // The active build footprint is privileged evidence: a cabin cell going up
+            // must never be evicted by unrelated world churn elsewhere in the chunks.
+            const blockObserver = observeBlockChanges(bot, { area: siteEvidenceArea() });
             const startedAt = actionClock.mark();
             const argsUsed = intent.args; // snapshot like act/sig: a concurrent setIntent must not relabel this run
 

@@ -10,7 +10,8 @@ import {
     compileLayout, paletteFor, SHAPES, CAPS,
     initArchitecture, saveBlueprint, loadBlueprint, listBlueprints, BUILTIN_BLUEPRINTS,
     siteState, lockSite, updateSite, completeSite, hasBuilt,
-    doorwayCells, homeFixtureTargets, verifyStructure, preferredMaterialForRole
+    doorwayCells, homeFixtureTargets, verifyStructure, preferredMaterialForRole,
+    siteEvidenceArea
 } from '../lib/architecture.js';
 
 // Module 3 — the Architectural Grammar Engine. A deterministic geometric
@@ -255,4 +256,17 @@ test('construction is wired into actions, planner, projects, places, reset, and 
     assert.match(reset, /'\.buildsite\.json'/, 'the site resets with the world (designs survive — subdir)');
     const dash = await read('../lib/dashboard.js');
     assert.match(dash, /construction/, 'the HUD shows build progress');
+});
+
+test('an active site publishes the volume whose block changes are worth keeping', () => {
+    assert.equal(siteEvidenceArea({ blueprint: null, anchor: null }), null,
+        'no site means no privileged volume');
+
+    const area = siteEvidenceArea({
+        blueprint: 'starter_cabin', anchor: { x: -134, y: 71, z: 226 }
+    });
+    assert.ok(area, 'an anchored site has an evidence volume');
+    assert.ok(area.min.x <= -134 && area.max.x >= -134);
+    assert.ok(area.min.y < 71, 'the volume reaches below the anchor for foundation work');
+    assert.ok(area.max.y > 71, 'and above it for walls and roof');
 });

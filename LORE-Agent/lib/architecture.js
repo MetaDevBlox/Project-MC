@@ -408,6 +408,22 @@ export function siteState() {
     return { ...site, palette, provisional };
 }
 
+// The volume around an active site whose block changes are worth keeping in an
+// outcome record. Derived from the anchor rather than the compiled layout so the
+// executor can ask for it on every action without a blueprint read; generous
+// enough to cover any starter footprint plus its working apron.
+export const SITE_EVIDENCE_MARGIN = 8;
+
+export function siteEvidenceArea(active = siteState(), margin = SITE_EVIDENCE_MARGIN) {
+    const anchor = active?.anchor;
+    if (!active?.blueprint || !anchor
+        || ![anchor.x, anchor.y, anchor.z].every(Number.isFinite)) return null;
+    return {
+        min: { x: anchor.x - margin, y: anchor.y - 3, z: anchor.z - margin },
+        max: { x: anchor.x + margin, y: anchor.y + margin, z: anchor.z + margin }
+    };
+}
+
 export function lockSite({ blueprint, anchor, total, day, material = null, palette = null }) {
     const resolvedPalette = palette ?? (material
         ? { foundation: material, walls: material, accents: material, roof: material }

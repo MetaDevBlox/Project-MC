@@ -19,7 +19,7 @@ import { startPlanner } from './lib/planner.js';
 import { initChat } from './lib/chat.js';
 import { startDashboard } from './lib/dashboard.js';
 import { startAgentCam } from './lib/agentcam.js';
-import { initStats, recordDeath, noteLastDeath, recordBlockMined } from './lib/stats.js';
+import { initStats, recordDeath, noteLastDeath, installBlockMinedCounter } from './lib/stats.js';
 import { initLedger, recordDeath as ledgerRecordDeath } from './lib/ledger.js';
 import { equipArmor } from './lib/actions.js';
 import { startDrives } from './lib/drives.js';
@@ -98,10 +98,9 @@ bot.setMaxListeners(24);
 const state = initTelemetry(bot);
 await initStats(bot);
 // Exact operator-facing metric: unlike the broad world block-update observer,
-// this event means LORE itself completed the dig.
-bot.on('diggingCompleted', () => {
-    recordBlockMined().catch(() => {});
-});
+// this event means LORE itself completed the dig. Installed through stats.js
+// because Mineflayer strips the listener on death and it has to be re-armed.
+installBlockMinedCounter(bot);
 let revisionHealth = 20;
 let revisionFood = 20;
 bot.on('health', () => {

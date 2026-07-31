@@ -89,6 +89,29 @@ export function getBlocksMined() {
     return Math.max(0, Math.floor(Number(stats.blocksMined) || 0));
 }
 
+// Arming that event is not a one-line `bot.on(...)`, because Mineflayer takes the
+// listener away. Its digging plugin does this inside its OWN death handler
+// (node_modules/mineflayer/lib/plugins/digging.js):
+//
+//     bot.on('death', () => { ... bot.removeAllListeners('diggingCompleted') ... })
+//
+// So a listener registered once at boot survives exactly until the first death, and
+// the HUD counter then freezes forever while the agent goes on mining. Live evidence:
+// blocksMined sat at 66 across five deaths and thirteen days while the ledger recorded
+// the digs that produced it. Re-arm on every spawn (the first spawn included), and
+// dedupe so a reconnect or chunk reload cannot make one dig count twice.
+export function installBlockMinedCounter(bot, record = recordBlockMined) {
+    const onDiggingCompleted = () => { record().catch(() => {}); };
+    const arm = () => {
+        if (bot.listeners('diggingCompleted').includes(onDiggingCompleted)) return false;
+        bot.on('diggingCompleted', onDiggingCompleted);
+        return true;
+    };
+    arm();
+    bot.on('spawn', arm);
+    return arm;
+}
+
 // A spawn-camp death with an empty inventory must not erase the coordinates of
 // the original corpse that still contains the agent's tools and supplies.
 export function shouldReplaceLastDeath(existing, incoming) {

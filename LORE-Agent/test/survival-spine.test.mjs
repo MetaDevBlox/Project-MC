@@ -532,3 +532,39 @@ test('a morning corpse run still happens — drops despawn', () => {
     });
     assert.equal(directive.action, 'recover_items');
 });
+
+// Dead branches in the survival tree are worse than dead code elsewhere: the file
+// reads as though the agent has an option it can never take. Two `mine_tunnel`
+// branches sat behind guards identical to the `idle` branches immediately above
+// them — the night one and the dusk one — so the tree documented night bunker work
+// that had been superseded and could never run.
+test('no branch of the survival decision tree is unreachable', async () => {
+    const source = await fs.readFile(new URL('../lib/drives.js', import.meta.url), 'utf8');
+    const lines = source.split(/\r?\n/);
+    const unreachable = [];
+
+    for (let i = 0; i < lines.length; i++) {
+        const guard = lines[i].match(/^(\s*)if \((.+)\) \{$/);
+        if (!guard) continue;
+        const [, indent, condition] = guard;
+        let returns = false;
+        for (let j = i + 1; j < lines.length; j++) {
+            const line = lines[j];
+            if (!line.trim()) continue;
+            const lineIndent = line.match(/^\s*/)[0];
+            if (lineIndent.length < indent.length) break;        // scope closed
+            if (lineIndent.length > indent.length) {
+                if (/\breturn\b/.test(line)) returns = true;
+                continue;
+            }
+            const sibling = line.match(/^(\s*)if \((.+)\) \{$/);
+            if (sibling && sibling[2] === condition && returns) {
+                unreachable.push(`line ${j + 1}: if (${condition}) can never be reached — `
+                    + `line ${i + 1} shares its guard and always returns`);
+            }
+            if (!/^\s*\}/.test(line)) break;                      // no longer a sibling chain
+        }
+    }
+
+    assert.deepEqual(unreachable, [], unreachable.join('\n'));
+});

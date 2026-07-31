@@ -178,16 +178,16 @@ function chooseDirective({
                     reason: 'starving inside night cover — holding position so dawn starts as close to the surface as possible'
                 };
             }
+            // Night bunker mining USED to live here, and it is deliberately gone: a
+            // sealed cocoon is only as safe as its boundary, and mine_tunnel's job is
+            // to open that boundary and descend. Holding replaced it (see the
+            // starvation note above), which left the mine_tunnel branch behind an
+            // identical guard and therefore unreachable — the tree advertised an
+            // option the agent could never take. Stone is a daylight errand.
             if (!insideHome && hasPickaxe && !recentRespawn) {
                 return {
                     action: 'idle',
                     reason: 'verified emergency cover is complete - holding its boundary intact until daylight'
-                };
-            }
-            if (!insideHome && hasPickaxe && !recentRespawn) {
-                return {
-                    action: 'mine_tunnel',
-                    reason: 'secure underground workspace established — widening the bunker, descending toward stone, and preparing tomorrow’s materials'
                 };
             }
             if (!insideHome && canCraftPickaxe && !recentRespawn) {
@@ -328,16 +328,13 @@ function chooseDirective({
                 reason: 'hungry inside dusk cover — conserving energy until daylight food recovery'
             };
         }
+        // Same supersession as the night branch: holding the sealed boundary replaced
+        // enclosed dusk mining, leaving an unreachable mine_tunnel behind an identical
+        // guard. Removed rather than left as documentation of a path that cannot run.
         if (hasPickaxe && !recentRespawn) {
             return {
                 action: 'idle',
                 reason: 'verified dusk cover is complete - holding its boundary intact until daylight'
-            };
-        }
-        if (hasPickaxe && !recentRespawn) {
-            return {
-                action: 'mine_tunnel',
-                reason: 'dusk cover is secured — gathering stone from the enclosed bunker instead of stepping back outside'
             };
         }
         if (canCraftPickaxe && !recentRespawn) {
