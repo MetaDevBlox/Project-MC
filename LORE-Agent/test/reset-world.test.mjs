@@ -152,3 +152,57 @@ test('purge mode removes archives, historical imports, designs, live state, and 
     assert.match(journal, /no lived memories yet/i);
     assert.match(journal, /inherited knowledge/i);
 });
+
+// AUDIT, 2026-07-31. A default (archive-mode) reset left five world-specific files
+// sitting at the top of memory/, because ARCHIVE_EXACT was a hand-maintained list
+// that new subsystems were never added to:
+//
+//   .survival-control.json   knownShelter and a build-site anchor in the OLD world,
+//                            plus failed shelter sites and hostile hotspots
+//   .survival-milestones.json  physical achievements the new world never earned
+//   .trail.json              breadcrumbs to a surface that no longer exists
+//   .world-id                per-world breakthroughs already "claimed"
+//   .breakthrough-keys.json  the index those claims live in
+//
+// --purge removed them (it removes every child), so only the mode people actually
+// use was affected. This test derives the expected set from the source instead of
+// trusting a list, so the next subsystem to persist state cannot slip through.
+test('every persisted state file the code writes is handled by a reset', async () => {
+    const libDir = new URL('../lib/', import.meta.url);
+    const declared = new Set();
+    // Every literal joined onto a memory directory: path.join(memoryDir, '.x.json'),
+    // path.join(MEMORY_DIR, '.world-id'), path.join(baseDir, 'memory', '.x.json').
+    const joined = /path\.join\(\s*(?:memoryDir|MEMORY_DIR|memDir|baseDir\s*,\s*'memory')\s*,\s*'(\.[a-z][a-z-]{2,}(?:\.json)?)'/g;
+    for (const name of await fs.readdir(libDir)) {
+        if (!name.endsWith('.js')) continue;
+        const src = await fs.readFile(new URL(name, libDir), 'utf8');
+        for (const match of src.matchAll(joined)) declared.add(match[1]);
+    }
+    assert.ok(declared.size >= 8,
+        `the scan found only ${declared.size} state files — it has stopped working`);
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lore-reset-coverage-'));
+    const memDir = path.join(dir, 'memory');
+    const skillsDir = path.join(dir, 'skills');
+    await fs.mkdir(memDir, { recursive: true });
+    await fs.mkdir(skillsDir, { recursive: true });
+    for (const file of declared) {
+        await fs.writeFile(path.join(memDir, file), '{"stale":"old world"}');
+    }
+
+    await performReset(memDir, skillsDir);
+
+    const survivors = (await fs.readdir(memDir))
+        .filter(name => declared.has(name))
+        .filter(async name => {
+            const body = await fs.readFile(path.join(memDir, name), 'utf8');
+            return body.includes('old world');
+        });
+    const stale = [];
+    for (const name of survivors) {
+        const body = await fs.readFile(path.join(memDir, name), 'utf8');
+        if (body.includes('old world')) stale.push(name);
+    }
+    assert.deepEqual(stale, [],
+        `a clean-world reset left old-world beliefs in place: ${stale.join(', ')}`);
+});

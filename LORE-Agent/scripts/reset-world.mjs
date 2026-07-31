@@ -15,10 +15,23 @@ import { fileURLToPath } from 'url';
 const ARCHIVE_PREFIXES = ['journal_', 'failure_', 'breakthrough_', 'experiment_', 'ledger-', 'decisions-'];
 // NOTE: memory/blueprints/ is a SUBDIRECTORY and is deliberately untouched here —
 // LORE's architectural designs are knowledge and persist across world resets.
+// Every file that encodes a belief about THIS world. Missing entries here do not
+// fail loudly — they simply survive the reset, so the new world starts holding the
+// old one's convictions. That is what happened to five of them: .survival-control
+// carried a knownShelter and a build-site anchor at coordinates that no longer
+// existed, .trail carried breadcrumbs to a vanished surface, .survival-milestones
+// claimed physical achievements the new world never earned, and the world id (with
+// its breakthrough index) meant per-world firsts were already spent.
+// test/reset-world.test.mjs derives this set from the source so the next subsystem
+// to persist state cannot quietly skip it.
 const ARCHIVE_EXACT = ['.embeddings.json', '.habits.json', '.ledger-summary.json',
     '.stats.json', '.lab.json', '.telemetry-matrix.json', '.projects.json', '.places.json', '.people.json',
     '.infrastructure.json',
-    '.buildsite.json'];
+    '.buildsite.json',
+    '.survival-control.json', '.survival-milestones.json', '.trail.json',
+    // A new world deserves a new identity: breakthroughKey scopes "first shelter"
+    // and friends by world id, so carrying the old one forward suppresses them.
+    '.world-id', '.breakthrough-keys.json'];
 
 const FRESH_STATS = {
     firstSeenDay: null,
