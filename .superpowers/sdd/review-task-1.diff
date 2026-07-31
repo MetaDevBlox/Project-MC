@@ -1,0 +1,106 @@
+=== Task 1 review package (snapshot diff; project has no git) ===
+
+diff -ruN "c:/Users/Joshu/OneDrive/Desktop/Project MC/.superpowers/sdd/snap/1-before/lib/drives.js" "c:/Users/Joshu/OneDrive/Desktop/Project MC/LORE-Agent/lib/drives.js"
+--- "c:/Users/Joshu/OneDrive/Desktop/Project MC/.superpowers/sdd/snap/1-before/lib/drives.js"	2026-07-22 17:35:05.683485300 -0400
++++ "c:/Users/Joshu/OneDrive/Desktop/Project MC/LORE-Agent/lib/drives.js"	2026-07-22 17:36:09.991378100 -0400
+@@ -389,7 +389,7 @@
+ 
+ const CORE = new Set(['weapon', 'food', 'blocks']);
+ 
+-let cached = { needs: [], green: false, closable: false };
++let cached = { needs: [], ids: [], green: false, closable: false };
+ 
+ // Pure evaluation of all standards — exported for tests.
+ export function computeNeeds(bot) {
+@@ -402,6 +402,9 @@
+                 return typeof s.needLine === 'function' ? s.needLine(bot) : s.needLine;
+             } catch { return s.id ? `Need: ${s.id} (unavailable)` : 'Need: unknown'; }
+         }),
++        // Machine-readable form of the same list. The prose above is for the prompt;
++        // this is for code that has to reason about WHICH need is open.
++        ids: unmet.map(s => s.id),
+         green: !unmet.some(s => CORE.has(s.id)),
+         closable: unmet.some(s => { try { return s.canCloseNow(bot); } catch { return false; } })
+     };
+@@ -409,6 +412,9 @@
+ 
+ export function topNeeds() { return cached.needs.slice(0, 3); }
+ export function allGreen() { return cached.green; }
++// The unmet standards as ids, for code that must reason about which need is open
++// (prospecting decides whether an ore is worth a detour from exactly this list).
++export function unmetNeedIds() { return [...(cached.ids ?? [])]; }
+ 
+ export function startDrives(bot, mind) {
+     let lastAutoAct = 0;
+diff -ruN "c:/Users/Joshu/OneDrive/Desktop/Project MC/.superpowers/sdd/snap/1-before/test/drives-need-ids.test.mjs" "c:/Users/Joshu/OneDrive/Desktop/Project MC/LORE-Agent/test/drives-need-ids.test.mjs"
+--- "c:/Users/Joshu/OneDrive/Desktop/Project MC/.superpowers/sdd/snap/1-before/test/drives-need-ids.test.mjs"	1969-12-31 19:00:00.000000000 -0500
++++ "c:/Users/Joshu/OneDrive/Desktop/Project MC/LORE-Agent/test/drives-need-ids.test.mjs"	2026-07-22 17:45:09.072761400 -0400
+@@ -0,0 +1,68 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++
++import { computeNeeds, unmetNeedIds } from '../lib/drives.js';
++
++// computeNeeds reports prose need LINES for the prompt. Prospecting has to decide
++// whether an ore serves a live need, which needs the machine-readable standard id.
++function bareBot() {
++    return {
++        inventory: { items: () => [], slots: [] },
++        food: 20,
++        findBlock: () => null
++    };
++}
++
++test('computeNeeds reports the ids of unmet standards alongside the prose', () => {
++    const { ids } = computeNeeds(bareBot());
++    assert.ok(Array.isArray(ids), 'ids must be an array');
++    assert.ok(ids.includes('weapon'), 'a bot with no sword has an open weapon need');
++    assert.ok(ids.includes('blocks'), 'a bot with no blocks has an open blocks need');
++    assert.ok(ids.includes('armor'), 'a bot with no armor has an open armor need');
++});
++
++test('a satisfied standard does not appear in ids', () => {
++    const armed = {
++        inventory: {
++            items: () => [{ name: 'stone_sword', count: 1, type: 1 }],
++            slots: []
++        },
++        food: 20,
++        findBlock: () => null
++    };
++    assert.ok(!computeNeeds(armed).ids.includes('weapon'));
++});
++
++test('every reported id is a real standard id', () => {
++    const valid = new Set(['weapon', 'food', 'blocks', 'home', 'armor', 'bed', 'shield']);
++    for (const id of computeNeeds(bareBot()).ids) {
++        assert.ok(valid.has(id), `unexpected standard id: ${id}`);
++    }
++});
++
++test('unmetNeedIds hands out a copy — mutations do not corrupt the internal cache', () => {
++    // The implementation must return a shallow copy via spread (`[...cached.ids]`)
++    // rather than the internal array itself. If a caller mutates the returned
++    // reference (e.g. `first.push('injected')`), the cache must remain pristine
++    // for the next query. This guards against silent breakage if a future
++    // simplification removed the spread operator without a failing test.
++    const first = unmetNeedIds();
++    first.push('hacked');
++    const second = unmetNeedIds();
++    assert.ok(!second.includes('hacked'),
++        'the accessor must hand out a copy — a caller must not be able to corrupt the cache');
++});
++
++test('unmetNeedIds returns an array in the pre-spawn state', () => {
++    // Before startDrives runs and bot.on("spawn") fires its first computation,
++    // the module-level cache defaults to `{ ids: [], ... }`. This test verifies
++    // that unmetNeedIds() returns the empty array (not undefined, not null, not
++    // throwing) in the initial state before any bot has driven a tick. A future
++    // refactor that returns undefined instead would fail this, as code relying
++    // on Array methods (e.g. `.includes()` downstream) would break.
++    const preTick = unmetNeedIds();
++    assert.ok(Array.isArray(preTick),
++        'unmetNeedIds must return an array even before drives have ticked');
++    assert.strictEqual(preTick.length, 0,
++        'the default cache state holds an empty needs array at module load');
++});

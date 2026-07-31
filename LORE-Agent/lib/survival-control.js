@@ -1,0 +1,677 @@
+// Persistent short-horizon survival control state.
+//
+// This is deliberately not another decision-maker. It records the facts every
+// controller must agree on: whether intentional night holding is active, which
+// temporary recovery targets recently failed, and the current world-state
+// revision used to reject stale intents after conditions change.
+
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { atomicWriteJSON } from './util.js';
+
+export const CONTROL_MODE = Object.freeze({
+    NORMAL: 'NORMAL',
+    NIGHT_HOLD: 'NIGHT_HOLD',
+    SURFACE_RECOVERY: 'SURFACE_RECOVERY'
+});
+
+export const SURFACE_RECOVERY_MIN_GAIN = 1;
+
+export const INTENT_PRIORITY = Object.freeze({
+    MODEL: 20,
+    GENERAL: 20,
+    COMMITTED_CONSTRUCTION: 35,
+    CONSTRUCTION: 35,
+    NIGHT_HOLD: 50,
+    SURVIVAL_SPINE: 60,
+    FOOD_RECOVERY: 60,
+    SHELTER_BREACH: 60,
+    COMBAT_FLEE: 70,
+    CRITICAL_ESCAPE: 70,
+    IMMEDIATE_THREAT: 70,
+    SUFFOCATION: 100,
+    DROWNING: 100
+});
+
+export const TRANSACTION_MODE = Object.freeze({
+    SKILL_AUTHORING: 'SKILL_AUTHORING',
+    SKILL_VALIDATING: 'SKILL_VALIDATING',
+    COMMITTED_BUILD: 'COMMITTED_BUILD'
+});
+
+export const SURVIVAL_THRESHOLDS = Object.freeze({
+    FOOD_RESERVE: 3,
+    SAFE_HEALTH: 16,
+    REGENERATION_FOOD: 18
+});
+
+// One shared construction readiness contract. The spine, prompt affordances and
+// executor all consume this object so an action cannot be advertised, selected,
+// and then rejected from three subtly different views of the same body.
+export function survivalReadiness({
+    foodReserve = 0,
+    hunger = 20,
+    health = 20,
+    verifiedShelter = false,
+    safeDaylight = true,
+    constructionBlocks = 0,
+    requiredConstructionBlocks = 24
+} = {}) {
+    const buildHouseBlockedBy = [];
+    if (foodReserve < SURVIVAL_THRESHOLDS.FOOD_RESERVE) {
+        buildHouseBlockedBy.push('food_reserve_low');
+    }
+    if (hunger < SURVIVAL_THRESHOLDS.REGENERATION_FOOD) {
+        buildHouseBlockedBy.push('hunger_below_regeneration');
+    }
+    if (health < SURVIVAL_THRESHOLDS.SAFE_HEALTH) {
+        buildHouseBlockedBy.push('health_low');
+    }
+    if (!safeDaylight) buildHouseBlockedBy.push('unsafe_daylight');
+    if (constructionBlocks < requiredConstructionBlocks) {
+        buildHouseBlockedBy.push('construction_materials_low');
+    }
+    return {
+        foodReserve,
+        hunger,
+        health,
+        verifiedShelter: verifiedShelter === true,
+        safeDaylight: safeDaylight === true,
+        constructionBlocks,
+        requiredConstructionBlocks,
+        canBuildHouse: buildHouseBlockedBy.length === 0,
+        buildHouseBlockedBy
+    };
+}
+
+export function readinessDependencyAction(readiness = {}) {
+    const reasons = new Set(readiness.buildHouseBlockedBy ?? []);
+    if (reasons.has('unsafe_daylight')) {
+        return { action: 'idle', args: { survivalDependency: 'wait_for_safe_exit' }, reason: 'waiting for a safe daylight construction window' };
+    }
+    if (reasons.has('hunger_below_regeneration') && (readiness.foodReserve ?? 0) > 0) {
+        return { action: 'idle', args: { survivalDependency: 'eat_existing_food' }, reason: 'eating held food before beginning committed construction' };
+    }
+    if (reasons.has('food_reserve_low') || reasons.has('hunger_below_regeneration')) {
+        return { action: 'hunt_food', args: { survivalDependency: 'acquire_food_reserve' }, reason: 'securing a food reserve before beginning committed construction' };
+    }
+    if (reasons.has('health_low')) {
+        return { action: 'idle', args: { survivalDependency: 'regenerate_health' }, reason: 'regenerating to a safe health threshold before construction' };
+    }
+    if (reasons.has('construction_materials_low')) {
+        return { action: 'mine_stone', args: { survivalDependency: 'gather_construction_materials' }, reason: 'gathering the missing construction batch' };
+    }
+    return null;
+}
+
+export const SURVIVAL_GATED_ACTIONS = Object.freeze([
+    'write_skill', 'use_skill', 'design_blueprint', 'build_blueprint', 'explore'
+]);
+
+const TRUSTED_SOURCES = Object.freeze({
+    MODEL: new Set(['model', 'planner', 'habit', 'drive']),
+    NIGHT_HOLD: new Set(['night_hold']),
+    SURVIVAL: new Set(['survival_spine', 'self-preservation:spawn', 'reflex:shelter']),
+    COMBAT: new Set([
+        'brainstem:creeper', 'brainstem:hostile', 'reflex:creeper',
+        'reflex:damage', 'self-preservation:health'
+    ]),
+    DROWNING: new Set(['brainstem:gasp', 'reflex:gasp']),
+    SUFFOCATION: new Set(['brainstem:wall', 'reflex:wall'])
+});
+
+export const FOOD_SECTOR_COOLDOWN_MS = 2 * 60 * 1000;
+export const SHELTER_SITE_COOLDOWN_MS = 5 * 60 * 1000;
+export const HOSTILE_HOTSPOT_COOLDOWN_MS = 90 * 1000;
+
+const FRESH = () => ({
+    mode: CONTROL_MODE.NORMAL,
+    revision: 0,
+    hold: null,
+    transaction: null,
+    recoveryMode: null,
+    verifiedShelter: null,
+    lastStableSurface: null,
+    failedFoodSectors: [],
+    failedShelterSites: [],
+    hostileHotspots: [],
+    metrics: {
+        equivalentIntentsSuppressed: 0,
+        staleIntentsDiscarded: 0,
+        falseUnstickPrevented: 0,
+        shelterExitBlocked: 0,
+        failedSectorsSuppressed: 0,
+        preemptionsBySource: {},
+        shelteredMs: 0,
+        foodBySector: {}
+    }
+});
+
+let state = FRESH();
+let stateFile = null;
+let writeChain = Promise.resolve();
+
+function finitePoint(point) {
+    return point && [point.x, point.y, point.z].every(Number.isFinite)
+        ? { x: Math.round(point.x), y: Math.round(point.y), z: Math.round(point.z) }
+        : null;
+}
+
+function prune(now = Date.now()) {
+    state.failedFoodSectors = state.failedFoodSectors.filter(x => x.until > now);
+    state.failedShelterSites = state.failedShelterSites.filter(x => x.until > now);
+    state.hostileHotspots = state.hostileHotspots.filter(x => x.until > now);
+}
+
+function persist() {
+    if (!stateFile) return Promise.resolve();
+    const snapshot = JSON.parse(JSON.stringify(state));
+    writeChain = writeChain.then(() => atomicWriteJSON(stateFile, snapshot)).catch(() => {});
+    return writeChain;
+}
+
+export async function initSurvivalControl(baseDir = process.cwd()) {
+    stateFile = path.join(baseDir, 'memory', '.survival-control.json');
+    state = FRESH();
+    await fs.mkdir(path.dirname(stateFile), { recursive: true }).catch(() => {});
+    try {
+        const loaded = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+        state = {
+            ...FRESH(),
+            ...loaded,
+            metrics: {
+                ...FRESH().metrics,
+                ...(loaded.metrics ?? {}),
+                preemptionsBySource: { ...(loaded.metrics?.preemptionsBySource ?? {}) },
+                foodBySector: { ...(loaded.metrics?.foodBySector ?? {}) }
+            }
+        };
+        // A process-local body/navigation owner cannot survive a process restart.
+        // Persist the terminal audit, but never resurrect a phantom exclusive lease.
+        if (state.transaction) {
+            state.lastTransaction = {
+                ...state.transaction,
+                endedAt: Date.now(),
+                reason: 'process_restart'
+            };
+            state.transaction = null;
+            state.revision = Math.max(0, Number(state.revision) || 0) + 1;
+            state.lastRevisionReason = 'transaction_exit:process_restart';
+            state.lastRevisionAt = Date.now();
+        }
+    } catch { /* first run */ }
+    prune();
+    await persist();
+    return getSurvivalControlState();
+}
+
+export function getSurvivalControlState() {
+    prune();
+    return JSON.parse(JSON.stringify(state));
+}
+
+export async function flushSurvivalControl() {
+    await writeChain;
+}
+
+export function currentStateRevision() {
+    return Math.max(0, Number(state.revision) || 0);
+}
+
+export function advanceStateRevision(reason = 'world_state_changed') {
+    state.revision = currentStateRevision() + 1;
+    state.lastRevisionReason = String(reason);
+    state.lastRevisionAt = Date.now();
+    persist();
+    return state.revision;
+}
+
+export function priorityForController(source = 'model', {
+    committedConstruction = false
+} = {}) {
+    const trusted = String(source);
+    if (TRUSTED_SOURCES.DROWNING.has(trusted) || TRUSTED_SOURCES.SUFFOCATION.has(trusted)
+        || trusted.includes('gasp') || trusted.includes('wall')) {
+        return INTENT_PRIORITY.DROWNING;
+    }
+    if (TRUSTED_SOURCES.COMBAT.has(trusted) || trusted.startsWith('brainstem:')
+        || trusted === 'reflex:damage') return INTENT_PRIORITY.COMBAT_FLEE;
+    if (TRUSTED_SOURCES.SURVIVAL.has(trusted) || trusted === 'survival_spine'
+        || trusted.startsWith('self-preservation:')) return INTENT_PRIORITY.SURVIVAL_SPINE;
+    if (TRUSTED_SOURCES.NIGHT_HOLD.has(trusted)) return INTENT_PRIORITY.NIGHT_HOLD;
+    if (committedConstruction && trusted === 'committed_construction') {
+        return INTENT_PRIORITY.COMMITTED_CONSTRUCTION;
+    }
+    return INTENT_PRIORITY.MODEL;
+}
+
+export function survivalPhaseState({
+    verifiedShelter = false,
+    foodReserve = 0,
+    health = 20,
+    hunger = 20,
+    activeRecovery = false,
+    unsafeNight = false
+} = {}) {
+    const reasons = [];
+    if (!verifiedShelter) reasons.push('no_verified_shelter');
+    if (foodReserve < SURVIVAL_THRESHOLDS.FOOD_RESERVE) reasons.push('food_reserve_low');
+    if (health < SURVIVAL_THRESHOLDS.SAFE_HEALTH) reasons.push('health_low');
+    if (hunger < SURVIVAL_THRESHOLDS.REGENERATION_FOOD) reasons.push('hunger_below_regeneration');
+    if (activeRecovery) reasons.push('survival_recovery_active');
+    if (unsafeNight) reasons.push('unsafe_night');
+    return { active: reasons.length > 0, reasons };
+}
+
+export function survivalActionAllowed(action, phase = {}, args = {}) {
+    const essentialRecoveryTravel = action === 'explore'
+        && (args.safeGround === true || args.survivalRecovery === true);
+    const blocked = phase.active === true && SURVIVAL_GATED_ACTIONS.includes(action)
+        && !essentialRecoveryTravel;
+    return {
+        allowed: !blocked,
+        reason: blocked ? `survival_phase:${(phase.reasons ?? []).join(',')}` : null
+    };
+}
+
+export function nightHoldReleaseReason({
+    safeDaylightExit = false,
+    breach = false,
+    damage = false,
+    waterIntrusion = false,
+    displacement = false,
+    inventoryChange = false,
+    higherPriorityEmergency = false
+} = {}) {
+    if (higherPriorityEmergency) return 'higher_priority_emergency';
+    if (damage) return 'damage_during_hold';
+    if (waterIntrusion) return 'water_intrusion';
+    if (safeDaylightExit) return 'verified_safe_daylight_exit';
+    if (breach || displacement) return 'shelter_breach_or_displacement';
+    if (inventoryChange) return 'inventory_changed';
+    return null;
+}
+
+export function beginControlTransaction(mode, {
+    owner = 'body',
+    timeoutMs = 120000
+} = {}) {
+    if (!Object.values(TRANSACTION_MODE).includes(mode)) {
+        throw new Error(`unknown control transaction: ${mode}`);
+    }
+    const now = Date.now();
+    state.transaction = {
+        mode, owner, priority: mode === TRANSACTION_MODE.COMMITTED_BUILD
+            ? INTENT_PRIORITY.COMMITTED_CONSTRUCTION
+            : INTENT_PRIORITY.MODEL,
+        enteredAt: now,
+        expiresAt: now + Math.max(1000, timeoutMs)
+    };
+    advanceStateRevision(`transaction_enter:${mode}`);
+    persist();
+    return getControlTransaction();
+}
+
+export function transitionControlTransaction(mode) {
+    if (!state.transaction) return false;
+    state.transaction.mode = mode;
+    state.transaction.changedAt = Date.now();
+    advanceStateRevision(`transaction_phase:${mode}`);
+    persist();
+    return true;
+}
+
+export function endControlTransaction(reason = 'terminal') {
+    if (!state.transaction) return false;
+    const mode = state.transaction.mode;
+    state.lastTransaction = { ...state.transaction, endedAt: Date.now(), reason };
+    state.transaction = null;
+    advanceStateRevision(`transaction_exit:${mode}:${reason}`);
+    persist();
+    return true;
+}
+
+export function getControlTransaction(now = Date.now()) {
+    if (state.transaction?.expiresAt <= now) {
+        endControlTransaction('timeout');
+        return null;
+    }
+    return state.transaction ? { ...state.transaction } : null;
+}
+
+export function controlProposalAllowed({
+    nightHoldActive = isNightHoldActive(),
+    transaction = getControlTransaction(),
+    source = 'model',
+    priority = priorityForController(source)
+} = {}) {
+    const shelterBreachResponse = source === 'reflex:shelter'
+        || source === 'self-preservation:shelter';
+    if (nightHoldActive && source !== 'night_hold'
+        && priority < INTENT_PRIORITY.COMBAT_FLEE && !shelterBreachResponse) {
+        return { allowed: false, reason: 'protected_night_hold' };
+    }
+    if (transaction && priority <= transaction.priority) {
+        return { allowed: false, reason: `exclusive_transaction:${transaction.mode}` };
+    }
+    return { allowed: true, reason: priority > INTENT_PRIORITY.NIGHT_HOLD
+        ? 'higher_priority_emergency' : 'allowed' };
+}
+
+export function trustedSameTierTacticalReplacement({
+    from, to, fromSource = '', toSource = '', priority = 0,
+    telemetry = {}
+} = {}) {
+    const combatSource = source => TRUSTED_SOURCES.COMBAT.has(String(source))
+        || String(source).startsWith('brainstem:')
+        || String(source).startsWith('reflex:')
+        || String(source).startsWith('self-preservation:');
+    const allowedPair = new Set([
+        'fight->flee', 'flee->fight', 'flee->emergency_cover',
+        'fight->emergency_cover'
+    ]).has(`${from}->${to}`);
+    if (priority !== INTENT_PRIORITY.COMBAT_FLEE || !allowedPair
+        || !combatSource(fromSource) || !combatSource(toSource)) {
+        return { allowed: false, reason: 'not_trusted_same_tier_tactical_transition' };
+    }
+    const reason = to === 'flee'
+        ? telemetry.healthFell ? 'health_fell'
+            : telemetry.outnumbered ? 'outnumbered'
+                : telemetry.unarmed ? 'weapon_absent'
+                    : telemetry.creeperDanger ? 'creeper_danger_radius'
+                        : null
+        : to === 'fight'
+            ? telemetry.escapeImpossible && telemetry.combatSafer ? 'escape_impossible_combat_safer' : null
+            : telemetry.escapeImpossible ? 'escape_impossible_emergency_cover' : null;
+    return reason ? { allowed: true, reason } : {
+        allowed: false, reason: 'tactical_predicate_not_satisfied'
+    };
+}
+
+export function enterNightHold({
+    site,
+    reason = 'verified shelter hold',
+    kind = 'verified_shelter',
+    health,
+    inventoryKey,
+    hostilePeriod = false
+} = {}) {
+    const now = Date.now();
+    if (state.mode === CONTROL_MODE.NIGHT_HOLD && state.hold) {
+        state.hold.lastVerifiedAt = now;
+        state.hold.reason = reason;
+        state.hold.kind = kind;
+        persist();
+        return false;
+    }
+    state.mode = CONTROL_MODE.NIGHT_HOLD;
+    state.hold = {
+        enteredAt: now,
+        lastVerifiedAt: now,
+        site: finitePoint(site),
+        reason,
+        kind,
+        health: Number.isFinite(health) ? health : null,
+        inventoryKey: inventoryKey ?? null,
+        experiencedHostilePeriod: hostilePeriod === true,
+        revision: advanceStateRevision('night_hold_entered')
+    };
+    persist();
+    return true;
+}
+
+export function refreshNightHold({ site, health, inventoryKey, hostilePeriod = false } = {}) {
+    if (state.mode !== CONTROL_MODE.NIGHT_HOLD || !state.hold) return false;
+    state.hold.lastVerifiedAt = Date.now();
+    state.hold.site = finitePoint(site) ?? state.hold.site;
+    if (Number.isFinite(health)) state.hold.health = health;
+    if (inventoryKey != null) state.hold.inventoryKey = inventoryKey;
+    if (hostilePeriod) state.hold.experiencedHostilePeriod = true;
+    persist();
+    return true;
+}
+
+export function exitNightHold(reason = 'hold_condition_changed') {
+    if (state.mode !== CONTROL_MODE.NIGHT_HOLD || !state.hold) return false;
+    const now = Date.now();
+    state.metrics.shelteredMs += Math.max(0, now - state.hold.enteredAt);
+    state.lastHold = { ...state.hold, endedAt: now, exitReason: reason };
+    state.hold = null;
+    state.mode = CONTROL_MODE.NORMAL;
+    advanceStateRevision(reason);
+    persist();
+    return true;
+}
+
+export function isNightHoldActive() {
+    return state.mode === CONTROL_MODE.NIGHT_HOLD && !!state.hold;
+}
+
+export function setVerifiedShelter(site, verification = null) {
+    const prior = JSON.stringify(state.verifiedShelter?.site ?? null);
+    state.verifiedShelter = {
+        site: finitePoint(site),
+        verifiedAt: Date.now(),
+        verification
+    };
+    if (prior !== JSON.stringify(state.verifiedShelter.site)) {
+        advanceStateRevision('shelter_verified');
+    }
+    persist();
+}
+
+export function setRecoveryMode(mode = null) {
+    const prior = state.recoveryMode?.name ?? null;
+    state.recoveryMode = mode ? { name: String(mode), at: Date.now() } : null;
+    if (prior !== (state.recoveryMode?.name ?? null)) {
+        advanceStateRevision(state.recoveryMode
+            ? `recovery_enter:${state.recoveryMode.name}`
+            : 'recovery_exit');
+    }
+    persist();
+}
+
+// Surface recovery is a control episode, not one call to goToSurface(). The floor
+// follows the highest Y physically reached so a later planner cycle cannot erase a
+// successful climb by choosing a cheaper route back through the cave.
+export function beginSurfaceRecovery(point, reason = 'below_stable_surface') {
+    const site = finitePoint(point);
+    if (!site) return null;
+    if (state.recoveryMode?.name === CONTROL_MODE.SURFACE_RECOVERY) {
+        updateSurfaceRecovery(site);
+        return getSurfaceRecovery();
+    }
+    const now = Date.now();
+    state.recoveryMode = {
+        name: CONTROL_MODE.SURFACE_RECOVERY,
+        at: now,
+        reason: String(reason),
+        origin: site,
+        best: site,
+        floorY: site.y,
+        lastProgressAt: now
+    };
+    advanceStateRevision('surface_recovery_enter');
+    persist();
+    return getSurfaceRecovery();
+}
+
+export function updateSurfaceRecovery(point) {
+    const site = finitePoint(point);
+    const recovery = state.recoveryMode;
+    if (!site || recovery?.name !== CONTROL_MODE.SURFACE_RECOVERY) return false;
+    const priorFloor = Number(recovery.floorY);
+    const nextFloor = Math.max(Number.isFinite(priorFloor) ? priorFloor : site.y, site.y);
+    recovery.best = nextFloor > priorFloor ? site : (recovery.best ?? site);
+    recovery.floorY = nextFloor;
+    recovery.lastObservedAt = Date.now();
+    if (nextFloor >= priorFloor + SURFACE_RECOVERY_MIN_GAIN) {
+        recovery.lastProgressAt = recovery.lastObservedAt;
+        advanceStateRevision('surface_recovery_height_gain');
+    }
+    persist();
+    return true;
+}
+
+export function getSurfaceRecovery() {
+    return state.recoveryMode?.name === CONTROL_MODE.SURFACE_RECOVERY
+        ? JSON.parse(JSON.stringify(state.recoveryMode))
+        : null;
+}
+
+export function endSurfaceRecovery(reason = 'verified_stable_surface') {
+    if (state.recoveryMode?.name !== CONTROL_MODE.SURFACE_RECOVERY) return false;
+    state.lastRecovery = { ...state.recoveryMode, endedAt: Date.now(), reason };
+    state.recoveryMode = null;
+    advanceStateRevision(`surface_recovery_exit:${reason}`);
+    persist();
+    return true;
+}
+
+export function setLastStableSurface(point, evidence = null) {
+    const site = finitePoint(point);
+    if (!site) return false;
+    state.lastStableSurface = { ...site, at: Date.now(), evidence };
+    persist();
+    return true;
+}
+
+export function recordFailedFoodSector({
+    sector, until = Date.now() + FOOD_SECTOR_COOLDOWN_MS, reason, target
+} = {}) {
+    if (!Number.isInteger(sector)) return false;
+    prune();
+    state.failedFoodSectors = state.failedFoodSectors.filter(x => x.sector !== sector);
+    state.failedFoodSectors.push({ sector, until, reason: reason ?? 'empty', target: finitePoint(target) });
+    persist();
+    return true;
+}
+
+export function failedFoodSectors(now = Date.now()) {
+    prune(now);
+    return state.failedFoodSectors.map(x => ({ ...x }));
+}
+
+export function foodSectorBlocked(sector, now = Date.now()) {
+    prune(now);
+    const blocked = state.failedFoodSectors.some(x => x.sector === sector && x.until > now);
+    if (blocked) incrementControlMetric('failedSectorsSuppressed');
+    return blocked;
+}
+
+export function recordFailedShelterSite(point, {
+    until = Date.now() + SHELTER_SITE_COOLDOWN_MS, reason = 'failed_verification'
+} = {}) {
+    const site = finitePoint(point);
+    if (!site) return false;
+    const key = `${site.x},${site.y},${site.z}`;
+    prune();
+    state.failedShelterSites = state.failedShelterSites.filter(x => x.key !== key);
+    state.failedShelterSites.push({ ...site, key, until, reason });
+    persist();
+    return true;
+}
+
+export function failedShelterSite(point, now = Date.now()) {
+    const site = finitePoint(point);
+    if (!site) return false;
+    prune(now);
+    const key = `${site.x},${site.y},${site.z}`;
+    return state.failedShelterSites.some(x => x.key === key && x.until > now);
+}
+
+export function recordHostileHotspot(point, {
+    until = Date.now() + HOSTILE_HOTSPOT_COOLDOWN_MS, threat = 'hostile'
+} = {}) {
+    const site = finitePoint(point);
+    if (!site) return false;
+    state.hostileHotspots.push({ ...site, until, threat });
+    prune();
+    persist();
+    return true;
+}
+
+export function incrementControlMetric(name, detail = null) {
+    if (!(name in state.metrics)) state.metrics[name] = 0;
+    if (name === 'preemptionsBySource') {
+        const source = String(detail ?? 'unknown');
+        state.metrics.preemptionsBySource[source] =
+            (state.metrics.preemptionsBySource[source] ?? 0) + 1;
+    } else {
+        state.metrics[name] = (Number(state.metrics[name]) || 0) + 1;
+    }
+    persist();
+}
+
+export function recordFoodForSector(sector, amount) {
+    if (!Number.isInteger(sector) || !(amount > 0)) return;
+    state.metrics.foodBySector[sector] =
+        (state.metrics.foodBySector[sector] ?? 0) + amount;
+    persist();
+}
+
+export function intentSemanticKey(action, args = {}) {
+    if (action === 'flee') {
+        return `flee:${args.threatId ?? args.threatClass ?? 'hostile'}:${args.escapeObjective ?? 'gain_cover'}`;
+    }
+    if (action === 'build_shelter') {
+        const site = args.site;
+        return `build_shelter:${site ? `${Math.round(site.x)},${Math.round(site.y)},${Math.round(site.z)}` : 'local'}:${args.reuse === true}`;
+    }
+    if (action === 'hunt_food') {
+        return `hunt_food:${args.sourceType ?? args.prey ?? 'best'}:${args.sector ?? 'local'}`;
+    }
+    if (action === 'explore') {
+        const sector = Number.isInteger(args.sector)
+            ? `sector:${args.sector}`
+            : Number.isFinite(args.x) && Number.isFinite(args.z)
+                ? `cell:${Math.floor(args.x / 16)},${Math.floor(args.z / 16)}`
+                : 'local';
+        return `explore:${args.objectiveType ?? 'relocate'}:${sector}:${args.relocationReason ?? 'unspecified'}:${args.safetyMode ?? (args.safeGround ? 'safe_ground' : 'ordinary')}:rev:${args.worldStateRevision ?? 'current'}`;
+    }
+    return `${action}:${JSON.stringify(args ?? {})}`;
+}
+
+export function intentRefreshable(meta = {}) {
+    const source = String(meta.source ?? '');
+    if (meta.action === 'idle' && source === 'night_hold') return true;
+    if (meta.action === 'flee') {
+        return source.startsWith('brainstem:') || source.startsWith('reflex:')
+            || source === 'self-preservation:health';
+    }
+    if (meta.action === 'build_shelter') {
+        return source === 'survival_spine' || source.startsWith('self-preservation:')
+            || source === 'reflex:shelter';
+    }
+    if (meta.action === 'explore') return true;
+    return false;
+}
+
+export function equivalentExploreIntent(current = {}, next = {}) {
+    const samePurpose = (current.objectiveType ?? 'relocate') === (next.objectiveType ?? 'relocate')
+        && (current.relocationReason ?? 'unspecified') === (next.relocationReason ?? 'unspecified')
+        && (current.safetyMode ?? (current.safeGround ? 'safe_ground' : 'ordinary'))
+            === (next.safetyMode ?? (next.safeGround ? 'safe_ground' : 'ordinary'));
+    if (!samePurpose || next.routeInvalid === true || next.safetyChanged === true
+        || next.retryBudgetExpired === true) return false;
+    if (Number.isInteger(current.sector) && Number.isInteger(next.sector)) {
+        return Math.abs(current.sector - next.sector) <= 1;
+    }
+    if ([current.x, current.z, next.x, next.z].every(Number.isFinite)) {
+        const overlap = Math.max(8, Math.min(current.radius ?? 16, next.radius ?? 16));
+        return Math.hypot(current.x - next.x, current.z - next.z) <= overlap;
+    }
+    return current.safeGround === true && next.safeGround === true;
+}
+
+export function intentIsStale(meta, {
+    now = Date.now(), revision = currentStateRevision(), threatExists = true
+} = {}) {
+    if (!meta) return false;
+    if (Number.isFinite(meta.expiresAt) && meta.expiresAt <= now) return true;
+    const createdRevision = Number.isFinite(meta.createdRevision)
+        ? meta.createdRevision : meta.stateRevision;
+    if (Number.isFinite(createdRevision) && createdRevision < revision) return true;
+    if (meta.action === 'flee' && !threatExists) return true;
+    return false;
+}
