@@ -32,6 +32,12 @@ export const EMERGENCY_FOOD = 6;
 export const RECOVERY_FOOD = 18;
 // Hurt this badly, calories are the only healing available.
 export const EMERGENCY_HEALTH = 8;
+// What emergencyPlan calls "starving": hungry enough that a distant mob must stop
+// vetoing the hunt. Deliberately lower than EMERGENCY_FOOD — that tier decides
+// whether to SPEND the reserve, this one decides how far a threat may push the body
+// off a food run. Both call sites of emergencyPlan read this so they cannot drift.
+export const EMERGENCY_PLAN_STARVING_FOOD = 4;
+
 // Matches SURVIVAL_THRESHOLDS.FOOD_RESERVE — the contract construction readiness
 // enforces. Kept as its own constant so this module stays import-free; the two are
 // pinned together by test/food-policy-contract.test.mjs.

@@ -18,7 +18,6 @@ import { getHome } from './stats.js';
 
 // Minimum pickaxe tier that yields a drop. Mining above your tier destroys the ore
 // and gives nothing, which is the silent-loss case the safety gates exist to prevent.
-export const ORE_TIERS = Object.freeze({ wooden: 0, stone: 1, iron: 2, diamond: 3 });
 
 // `serves` holds REAL Drives standard ids (weapon, food, blocks, home, armor, bed,
 // shield) and nothing else. Coal and iron both map to armor/shield: those are the

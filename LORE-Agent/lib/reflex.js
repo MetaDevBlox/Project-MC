@@ -6,6 +6,7 @@ import {
     isSealedIn, isProtectedShelter, needsSurfaceRecovery
 } from './actions.js';
 import { currentStateRevision, isNightHoldActive } from './survival-control.js';
+import { EMERGENCY_PLAN_STARVING_FOOD } from './food-policy.js';
 
 // Pure per-tick emergency decision for the low-health recovery program.
 //
@@ -72,7 +73,7 @@ export function startReflexes(bot, mind) {
             hasFood: !!invItem(bot, i => EDIBLE.includes(i.name)),
             sheltered: protectedNow || sealedNow || secureHomeNow,
             threatDist: threat ? bot.entity.position.distanceTo(threat.position) : null,
-            starving: bot.food <= 4,
+            starving: bot.food <= EMERGENCY_PLAN_STARVING_FOOD,
             night: isHostileTime(bot)
         });
         if (mind?.needsSpawnShelter?.()) {

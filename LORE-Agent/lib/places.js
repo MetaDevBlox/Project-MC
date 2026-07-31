@@ -56,16 +56,6 @@ export function knownPlaces() { return state.places; }
 
 export function hasPlaceType(type) { return state.places.some(p => p.type === type); }
 
-export function nearestPlace(type, pos) {
-    let best = null, bestD = Infinity;
-    for (const p of state.places) {
-        if (type && p.type !== type) continue;
-        const d = dist2d(p, pos);
-        if (d < bestD) { bestD = d; best = p; }
-    }
-    return best;
-}
-
 // Tag lookup for explore {"place":"p7"} — tolerant of the model's case/spacing.
 export function resolvePlace(tag) {
     if (tag == null) return null;

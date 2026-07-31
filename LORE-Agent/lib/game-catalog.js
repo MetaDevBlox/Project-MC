@@ -7,7 +7,6 @@ import minecraftData from 'minecraft-data';
 
 export const GAME_VERSION = '1.20.1';
 const data = minecraftData(GAME_VERSION);
-const foodNames = new Set(data.foodsArray.map(food => food.name));
 
 const STOP = new Set([
     'the', 'and', 'with', 'from', 'that', 'this', 'have', 'into', 'current',
@@ -105,7 +104,6 @@ export function catalogStats() {
     };
 }
 
-export function isCatalogFood(name) { return foodNames.has(String(name ?? '')); }
 
 export function retrieveCatalogKnowledge(query, { limit = 3 } = {}) {
     const queryText = normalName(query);

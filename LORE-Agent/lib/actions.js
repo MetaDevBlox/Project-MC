@@ -53,7 +53,7 @@ import {
 import { FORAGE_SOURCES, FORAGE_RADIUS, forageYield, ripeForageBlocks } from './forage.js';
 import { terraformPlan } from './site-prep.js';
 import { placementReferences } from './shelter-geometry.js';
-import { foodPolicy } from './food-policy.js';
+import { foodPolicy, EMERGENCY_PLAN_STARVING_FOOD } from './food-policy.js';
 import {
     assessLocalDanger, DANGER, maxSafeDisplacement
 } from './local-danger.js';
@@ -1262,7 +1262,6 @@ async function tryPlaceShelterBlock(bot, target, ref, face) {
 }
 
 export const EMERGENCY_MAX_NEARBY_ANCHORS = 2;
-export const EMERGENCY_MAX_ATTEMPTS_PER_ANCHOR = 1;
 
 export function emergencyCocoonPlan(feet) {
     const directions = [[1, 0], [0, 1], [-1, 0], [0, -1]];
@@ -4896,7 +4895,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                     underground: undergroundNow,
                     night: isHostileTime(bot),
                     sealed: isSealedIn(bot),
-                    starving: (bot.food ?? 20) <= 4,
+                    starving: (bot.food ?? 20) <= EMERGENCY_PLAN_STARVING_FOOD,
                     recoveryUrgent: (bot.health ?? 20) < 10 && (bot.food ?? 20) < 18
                 });
                 if (plan === 'refuse') {

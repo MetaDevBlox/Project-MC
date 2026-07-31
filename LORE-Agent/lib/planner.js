@@ -67,7 +67,7 @@ import {
     observeBlockChanges
 } from './action-result.js';
 import {
-    INTENT_PRIORITY, currentStateRevision, enterNightHold,
+    INTENT_PRIORITY, SURVIVAL_THRESHOLDS, currentStateRevision, enterNightHold,
     refreshNightHold, exitNightHold, isNightHoldActive, getSurvivalControlState,
     intentSemanticKey, intentIsStale, incrementControlMetric,
     failedFoodSectors, recordFailedFoodSector, recordFoodForSector,
@@ -763,7 +763,7 @@ export function isRegenerationEvidence({
     deathsAfter = deathsBefore
 } = {}) {
     return healthGained > 0
-        && food >= 18
+        && food >= SURVIVAL_THRESHOLDS.REGENERATION_FOOD
         && deathsAfter === deathsBefore;
 }
 

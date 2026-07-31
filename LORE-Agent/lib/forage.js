@@ -62,10 +62,6 @@ export function forageYield(block) {
     return age !== null && age >= spec.ripeAge ? spec.item : null;
 }
 
-export function isForageableName(name) {
-    return Object.prototype.hasOwnProperty.call(FORAGE_SOURCES, name);
-}
-
 export function isForageable(block) {
     return forageYield(block) !== null;
 }

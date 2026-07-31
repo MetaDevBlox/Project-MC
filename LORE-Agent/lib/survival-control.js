@@ -586,17 +586,6 @@ export function clearKnownShelter(reason = 'shelter_invalidated') {
     return true;
 }
 
-export function setRecoveryMode(mode = null) {
-    const prior = state.recoveryMode?.name ?? null;
-    state.recoveryMode = mode ? { name: String(mode), at: Date.now() } : null;
-    if (prior !== (state.recoveryMode?.name ?? null)) {
-        advanceStateRevision(state.recoveryMode
-            ? `recovery_enter:${state.recoveryMode.name}`
-            : 'recovery_exit');
-    }
-    persist();
-}
-
 // Surface recovery is a control episode, not one call to goToSurface(). The floor
 // follows the highest Y physically reached so a later planner cycle cannot erase a
 // successful climb by choosing a cheaper route back through the cave.
@@ -757,13 +746,6 @@ export function recordFailedFoodSector({
 export function failedFoodSectors(now = Date.now()) {
     prune(now);
     return state.failedFoodSectors.map(x => ({ ...x }));
-}
-
-export function foodSectorBlocked(sector, now = Date.now()) {
-    prune(now);
-    const blocked = state.failedFoodSectors.some(x => x.sector === sector && x.until > now);
-    if (blocked) incrementControlMetric('failedSectorsSuppressed');
-    return blocked;
 }
 
 export function recordFailedShelterSite(point, {

@@ -63,7 +63,6 @@ export async function recordDeath() {
     await persist();
 }
 
-export function getSummary() { return summary; }
 
 export function statsFor(action) {
     const a = summary[action];

@@ -138,12 +138,3 @@ export function formatTrackRecord(sig, data = habits) {
     return `--- WHAT HAS ACTUALLY WORKED FOR YOU IN THIS EXACT SITUATION ---\n${lines.join('\n')}`;
 }
 
-export function habitCount() {
-    let n = 0;
-    for (const s of Object.values(habits)) {
-        for (const [action, st] of Object.entries(s)) {
-            if (HABITABLE.includes(action) && st.tries >= MIN_TRIES && st.wins / st.tries >= MIN_WIN_RATE) n++;
-        }
-    }
-    return n;
-}
