@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
     DANGER, localDangerLevel, duskWindowStart, safeDaylightNow,
-    assessLocalDanger, CANOPY_SCAN_HEIGHT
+    assessLocalDanger, CANOPY_SCAN_HEIGHT, maxSafeDisplacement
 } from '../lib/local-danger.js';
+import { exploreTarget } from '../lib/actions.js';
 
 // World daytime is not a safety guarantee. Under a dark-forest canopy the block
 // light stays low enough for hostiles all day, which is why the agent kept being
@@ -100,4 +101,33 @@ test('open sky overhead reports no canopy', () => {
     const danger = assessLocalDanger(bot, { night: false });
     assert.equal(danger.canopyCover, 0);
     assert.equal(danger.level, DANGER.CLEAR);
+});
+
+test('the travel leg shortens as the day runs out and the ground worsens', () => {
+    const earlyOpen = maxSafeDisplacement({
+        timeOfDay: 1000, danger: { level: DANGER.CLEAR }
+    });
+    const lateOpen = maxSafeDisplacement({
+        timeOfDay: 8000, danger: { level: DANGER.CLEAR }
+    });
+    const lateHostile = maxSafeDisplacement({
+        timeOfDay: 8000, danger: { level: DANGER.DANGEROUS }
+    });
+
+    assert.ok(earlyOpen > lateOpen, 'an expedition begun at dusk ends in the dark');
+    assert.equal(lateHostile, 0, 'past the dusk window in a hostile pocket, nowhere is the answer');
+    assert.ok(lateOpen > 0);
+});
+
+test('exploration legs are clamped to what the remaining day allows', () => {
+    const pos = { x: 0, z: 0 };
+    const far = { x: 200, z: 0 };
+
+    const unclamped = exploreTarget(far, pos);
+    assert.equal(unclamped.x, 200, 'with no limit the requested target stands');
+
+    const clamped = exploreTarget(far, pos, { maxDistance: 40 });
+    assert.ok(Math.hypot(clamped.x - pos.x, clamped.z - pos.z) <= 40.001,
+        'a 200-block leg begun under a dark canopy at dusk is how the body gets stranded');
+    assert.ok(clamped.x > 0, 'the bearing is preserved — only the leg is shortened');
 });

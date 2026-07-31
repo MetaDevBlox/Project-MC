@@ -53,7 +53,9 @@ import {
 import { FORAGE_SOURCES, FORAGE_RADIUS, forageYield, ripeForageBlocks } from './forage.js';
 import { terraformPlan } from './site-prep.js';
 import { placementReferences } from './shelter-geometry.js';
-import { assessLocalDanger, DANGER } from './local-danger.js';
+import {
+    assessLocalDanger, DANGER, maxSafeDisplacement
+} from './local-danger.js';
 import {
     recordPhysicalMilestone, recordCabinProgress
 } from './survival-milestones.js';
@@ -542,15 +544,21 @@ function ownsArmorSlot(bot, suffix) {
 export const EXPLORE_ARRIVE_DIST = 8;
 export const EXPLORE_MAX_LEG = 256;
 
-export function exploreTarget(args, pos) {
+export function exploreTarget(args, pos, { maxDistance = null } = {}) {
     if (!args) return null;
     const x = Number(args.x), z = Number(args.z);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
     const dx = x - pos.x, dz = z - pos.z;
     const dist = Math.sqrt(dx * dx + dz * dz);
     if (dist <= EXPLORE_ARRIVE_DIST) return null;
-    if (dist > EXPLORE_MAX_LEG) {
-        const s = EXPLORE_MAX_LEG / dist;
+    // The remaining daylight is a real limit on how far it is safe to go, and under
+    // a canopy the day is shorter than the clock says. Shorten the leg, keep the
+    // bearing: explore is repeatable, so a clamped journey simply resumes tomorrow.
+    const limit = Number.isFinite(maxDistance)
+        ? Math.min(EXPLORE_MAX_LEG, Math.max(EXPLORE_ARRIVE_DIST, maxDistance))
+        : EXPLORE_MAX_LEG;
+    if (dist > limit) {
+        const s = limit / dist;
         return { x: pos.x + dx * s, z: pos.z + dz * s };
     }
     return { x, z };
@@ -5076,7 +5084,16 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                     if (known) console.log(`🧭 Exploring toward [${known.id}] ${known.type} at X:${known.x} Z:${known.z}`);
                     dest = known ? { x: known.x, z: known.z } : null;
                 }
-                let target = exploreTarget(dest, bot.entity.position);
+                // Survival recovery travel is exempt: climbing out of a cave or
+                // reaching dry ground is not optional because the light is going.
+                const recoveryTravel = args?.safeGround === true
+                    || args?.survivalRecovery === true;
+                let target = exploreTarget(dest, bot.entity.position, {
+                    maxDistance: recoveryTravel ? null : maxSafeDisplacement({
+                        timeOfDay: bot.time?.timeOfDay ?? 0,
+                        danger: assessLocalDanger(bot, { night: isNight(bot) })
+                    })
+                });
                 if (!target) {
                     const a = Math.random() * 2 * Math.PI;
                     const p = bot.entity.position.offset(Math.cos(a) * 32, 0, Math.sin(a) * 32);
