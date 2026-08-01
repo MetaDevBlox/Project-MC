@@ -820,7 +820,24 @@ export async function craftItem(bot, name, count, useTable) {
     return true;
 }
 
+// A workstation this close is simply the one you already have. findReusableInfra-
+// structure walks to known assets using navigate() at NAV_PRIORITY.BODY — the lowest
+// priority there is — so any other navigation owner makes it throw NavigationBusy,
+// the candidate loop treats that as unusable, and it falls through to placing
+// another table. Live result: 12 registered crafting tables, two of them four
+// blocks apart, one stuck in a tree. This guard does not depend on winning that
+// race; it just refuses to place a second table on top of the first.
+export const WORKSTATION_REUSE_RADIUS = 6;
+
 export async function ensureCraftingTable(bot) {
+    const alreadyHere = bot.findBlock?.({
+        matching: block => block?.name === 'crafting_table',
+        maxDistance: WORKSTATION_REUSE_RADIUS
+    });
+    if (alreadyHere) {
+        console.log('♻️ A crafting table is already within reach — using it.');
+        return alreadyHere;
+    }
     const existing = await findReusableInfrastructure(bot, 'crafting_table', {
         safe: !nearestHostile(bot, 12),
         daylight: !isHostileTime(bot),
@@ -1270,8 +1287,13 @@ export function confinedFleeResponse({ hasPlaceable = false } = {}) {
 // A body already submerged is deliberately excluded: that case classifies as WATER
 // and the ordinary recovery path handles it.
 export function shouldSwimForShore({
-    dryFrontier = false, waterAdjacent = false, inWater = false
+    dryFrontier = false, waterAdjacent = false, inWater = false, stableSurface = false
 } = {}) {
+    // Being NEXT TO water is not being SURROUNDED by it. Without this the agent
+    // treated a forested continent with a lake on it as marooning and dead-ended
+    // explore 95 times in half an hour. Connected open surface underfoot means a
+    // landmass, and whatever went wrong with that bearing, swimming is not the fix.
+    if (stableSurface === true) return false;
     return !dryFrontier && waterAdjacent === true && inWater !== true;
 }
 
@@ -1288,20 +1310,21 @@ async function escapeMaroonedBody(bot) {
         dryFrontier: false,
         waterAdjacent: !!fluidNeighbour(bot, feet)
             || !!fluidNeighbour(bot, feet.offset(0, -1, 0)),
-        inWater: classifyPosition(bot) === POSITION_KIND.WATER
+        inWater: classifyPosition(bot) === POSITION_KIND.WATER,
+        stableSurface: isStableSurfacePosition(bot)
     });
-    if (!marooned) return false;
+    if (!marooned) return { marooned: false, reached: false };
     console.log('🏊 Marooned on dry blocks with no dry route out — swimming for a verified shore.');
     // Aim for genuine connected land first: without this the body crawled the
     // shallows two blocks at a time, each hop onto the next sand mound reported as
     // reaching shore.
     if (await swimToVerifiedDryGround(bot, 64, { minDistance: 8, requireStable: true })) {
-        return true;
+        return { marooned: true, reached: true };
     }
     // ...but never refuse to move. That crawl is slow and it is genuinely how the
     // body reached the shore live, so it stays as the fallback for open water where
     // no connected surface is within range.
-    return !!await swimToVerifiedDryGround(bot);
+    return { marooned: true, reached: !!await swimToVerifiedDryGround(bot) };
 }
 
 // Actions that cannot achieve anything without the body leaving where it stands.
@@ -5320,14 +5343,22 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                         preferred: target
                     });
                     if (!verified) {
-                        if (await escapeMaroonedBody(bot)) {
+                        const escape = await escapeMaroonedBody(bot);
+                        if (escape.reached) {
                             return completeActionStep(actionRun, step, {
                                 safeGroundReached: true, swamToShore: true
                             });
                         }
                         return noProgressActionStep(actionRun, step,
-                            'explore: no dry route continues from here and no reachable shore within range.',
-                            { safeGroundReached: false, marooned: true, waterRouteRefused: true, target });
+                            escape.marooned
+                                ? 'explore: marooned — no dry route out of here and no reachable shore within range.'
+                                : 'explore: no verified dry terrain continues in that direction; staying on known ground instead of entering open water.',
+                            {
+                                safeGroundReached: !escape.marooned,
+                                marooned: escape.marooned,
+                                waterRouteRefused: true,
+                                target
+                            });
                     }
                     target = { x: verified.x, z: verified.z };
                 }
@@ -5363,7 +5394,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                         // Every land route out crosses water. If the body is ringed by
                         // it, that is not a bad target — it is a marooned body, and the
                         // shore is the only way off.
-                        if (await escapeMaroonedBody(bot)) {
+                        if ((await escapeMaroonedBody(bot)).reached) {
                             return completeActionStep(actionRun, step, {
                                 safeGroundReached: true, swamToShore: true
                             });

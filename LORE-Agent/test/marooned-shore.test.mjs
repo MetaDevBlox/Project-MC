@@ -130,3 +130,35 @@ test('the shore search can be told to require stable connected ground (wiring)',
     assert.match(finder, /isStableSurfacePosition\(/,
         'and enforce it with the existing connected-surface predicate');
 });
+
+// LIVE REGRESSION, 2026-08-01 17:26-17:53, introduced by the fix above:
+//
+//   95x  "explore: no dry route continues from here and no reachable shore within range"
+//
+// The agent was standing at (10,69,230) on a forested continent with a lake beside
+// it. waterAdjacent was true — there IS water one block away — so every failed
+// frontier search was treated as marooning, the shore swim found nothing (it was
+// already on land), and explore dead-ended. Being NEXT TO water is not the same as
+// being SURROUNDED by it, and the earlier fix could not tell the difference.
+//
+// A body standing on connected, open surface is on a landmass. Whatever went wrong
+// with that particular bearing, swimming is not the answer.
+test('standing on connected land beside a lake is not marooned', () => {
+    assert.equal(shouldSwimForShore({
+        dryFrontier: false, waterAdjacent: true, stableSurface: true
+    }), false, 'a continent with a lake on it is not a one-block island');
+});
+
+test('a one-block island is still marooned', () => {
+    assert.equal(shouldSwimForShore({
+        dryFrontier: false, waterAdjacent: true, stableSurface: false
+    }), true, 'no connected surface underfoot is what marooning actually means');
+});
+
+test('the live escape asks whether the body is on a landmass (wiring)', async () => {
+    const src = await fs.readFile(new URL('../lib/actions.js', import.meta.url), 'utf8');
+    const helper = src.slice(src.indexOf('async function escapeMaroonedBody'),
+        src.indexOf('async function escapeMaroonedBody') + 1600);
+    assert.match(helper, /stableSurface:/,
+        'proximity to water alone caused 95 dead ends — connectedness is the test');
+});
