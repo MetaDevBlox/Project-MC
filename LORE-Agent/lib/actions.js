@@ -54,6 +54,7 @@ import {
 import { FORAGE_SOURCES, FORAGE_RADIUS, forageYield, ripeForageBlocks } from './forage.js';
 import { terraformPlan } from './site-prep.js';
 import { placementReferences } from './shelter-geometry.js';
+import { cellsNeedingTorch, TORCH_REACH, TORCH_RECIPE } from './lighting.js';
 import { foodPolicy, EMERGENCY_PLAN_STARVING_FOOD } from './food-policy.js';
 import {
     assessLocalDanger, DANGER, maxSafeDisplacement
@@ -96,6 +97,7 @@ export const VALID_ACTIONS = ['gather_wood', 'mine_stone', 'mine_iron', 'mine_tu
     'build_shelter', 'fortify_camp', 'build_house', 'deposit_items', 'return_home', 'recover_items', 'collect_items',
     'secure_home', 'maintain_home', 'adopt_home', 'upgrade_home',
     'sleep_in_bed', 'fight', 'hunt_food', 'forage', 'explore', 'flee', 'idle', 'use_skill', 'write_skill',
+    'place_torches',
     'design_blueprint', 'build_blueprint'];
 
 // One construction trip should accomplish a visible section of a building. The
@@ -1241,6 +1243,22 @@ function shelterSolidProbe(bot) {
 // first (it encodes the intent of the plan), then every other solid neighbour in
 // order. This is the fix for 56 live shelter failures in which 50 attempts placed
 // nothing at all: each cell had exactly one chance, against one hard-coded block.
+// A threat has cornered the body and there is no legal route away from it.
+//
+// flee already knew to wall in when it could not run, but the branch was gated on
+// isHostileTime(bot). Live, the agent was mining in daylight when a mob came near:
+// the gate was false, the NavigationImpossibleError was rethrown, and flee failed
+// 27 times in a row having moved zero blocks and taken zero damage.
+//
+// The clock is the wrong question. A mob that has cornered the body is exactly as
+// close at noon as at midnight, and underground the light does not care either way.
+// What matters is whether there is anything to seal the gap with.
+export function confinedFleeResponse({ hasPlaceable = false } = {}) {
+    return hasPlaceable
+        ? { action: 'emergency_cover', reason: 'no_route_away_sealing_in' }
+        : { action: 'hold', reason: 'confined_without_sealing_material' };
+}
+
 // Marooned: standing on dry blocks with water on every side and no dry route out.
 //
 // Land navigation treats water as a hard boundary, so a one-block island can never
@@ -3223,6 +3241,54 @@ async function recoverItems(bot) {
     return gained > 0;
 }
 
+// Light the ground the agent is standing on and working in. Placement only — the
+// decision to spend coal on darkness belongs to LORE, and nothing in the survival
+// spine issues this action.
+export const TORCH_PLACEMENT_RADIUS = 8;
+
+async function placeTorches(bot, { radius = TORCH_PLACEMENT_RADIUS } = {}) {
+    const held = invItem(bot, item => item.name === 'torch');
+    if (!held) return { placed: 0, reason: 'no torches in the pack' };
+
+    const existing = (bot.findBlocks?.({
+        matching: block => /^(?:wall_)?torch$/.test(block?.name ?? ''),
+        maxDistance: radius + TORCH_REACH,
+        count: 64
+    }) ?? []).map(point => ({ x: point.x, y: point.y, z: point.z }));
+
+    // Candidate cells: standable floor around the body, sampled on a coarse grid so
+    // a single pass spreads light rather than clustering it underfoot.
+    const feet = bot.entity.position.floored();
+    const candidates = [];
+    for (let dx = -radius; dx <= radius; dx += 3) {
+        for (let dz = -radius; dz <= radius; dz += 3) {
+            const cell = feet.offset(dx, 0, dz);
+            const floor = bot.blockAt(cell.offset(0, -1, 0));
+            if (!floor || floor.boundingBox !== 'block' || FLUID_RE.test(floor.name ?? '')) continue;
+            if (!isReplaceable(bot.blockAt(cell))) continue;
+            candidates.push({ x: cell.x, y: cell.y, z: cell.z });
+        }
+    }
+    if (!candidates.length) return { placed: 0, reason: 'no standable cell nearby will take a torch' };
+
+    const wanted = cellsNeedingTorch(candidates, existing);
+    if (!wanted.length) return { placed: 0, reason: 'this area is already lit' };
+
+    let placed = 0;
+    for (const cell of wanted) {
+        if (invCount(bot, 'torch') < 1) break;
+        const target = new Vec3(cell.x, cell.y, cell.z);
+        const support = bot.blockAt(target.offset(0, -1, 0));
+        if (!support) continue;
+        const done = await tryPlace(bot, target, target.offset(0, -1, 0),
+            new Vec3(0, 1, 0), item => item.name === 'torch');
+        if (done === 1) placed++;
+    }
+    return placed > 0
+        ? { placed, lit: wanted.length, reason: 'area lit' }
+        : { placed: 0, reason: 'no torch could be seated on the cells that needed one' };
+}
+
 async function fortifyCamp(bot) {
     const blocks = bot.inventory.items().filter(i => isPlaceable(i.name));
     const total = blocks.reduce((n, i) => n + i.count, 0);
@@ -3282,6 +3348,14 @@ async function craftTools(bot, deps, actionRun) {
     }
     if (plankCount(bot) >= 2 && invCount(bot, 'stick') < 4) {
         if (await craftItem(bot, 'stick', 1, false)) progressed = true;
+    }
+    // Torches. Without these the agent digs its own unlit tunnels, and darkness is
+    // the one condition hostile mobs need — see lib/lighting.js. Deliberately capped:
+    // a handful is enough to light a working area, and coal has other uses.
+    const torchFuel = TORCH_RECIPE.fuel.find(name => invCount(bot, name) > 0);
+    if (torchFuel && invCount(bot, 'stick') >= TORCH_RECIPE.stick
+        && invCount(bot, 'torch') < 16) {
+        if (await craftItem(bot, 'torch', 1, false)) progressed = true;
     }
     if (!invItem(bot, i => i.name.endsWith('_pickaxe')) && plankCount(bot) >= 3 && invCount(bot, 'stick') >= 2) {
         if (await craftItem(bot, 'wooden_pickaxe', 1, true)) progressed = true;
@@ -4481,6 +4555,14 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                 }
                 return completeActionStep(actionRun, step, { materialProcessed: true });
             }
+            case 'place_torches': {
+                const lit = await placeTorches(bot);
+                if (!lit.placed) {
+                    return noProgressActionStep(actionRun, step,
+                        `place_torches: ${lit.reason}.`, lit);
+                }
+                return completeActionStep(actionRun, step, lit);
+            }
             case 'fortify_camp': {
                 const fortified = await fortifyCamp(bot);
                 if (!fortified) {
@@ -5149,22 +5231,28 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                     await bodyNavigate(bot, new goals.GoalXZ(away.x, away.z),
                         15000, 'flee');
                 } catch (err) {
-                    if (err instanceof NavigationImpossibleError
-                        && isHostileTime(bot)
-                        && invItem(bot, item => isPlaceable(item.name))) {
-                        console.warn(`TACTICAL_TRANSITION ${JSON.stringify({
-                            from: 'FLEE_MOVEMENT', to: 'EMERGENCY_COVER',
-                            priority: 70, predicate: 'no_legal_flee_route_at_night',
-                            transactionRetained: true
-                        })}`);
-                        const coverResult = await executeAction(bot, 'build_shelter', {
-                            emergencyCover: true, threatId: threat.id ?? null
-                        }, deps, actionRun);
-                        console.log(`EMERGENCY_COVER_TERMINAL ${JSON.stringify({
-                            status: coverResult?.status ?? 'unknown',
-                            reason: coverResult?.reason ?? coverResult?.note ?? 'shelter_executor_terminal'
-                        })}`);
-                        return coverResult;
+                    if (err instanceof NavigationImpossibleError) {
+                        const cornered = confinedFleeResponse({
+                            hasPlaceable: !!invItem(bot, item => isPlaceable(item.name))
+                        });
+                        if (cornered.action === 'emergency_cover') {
+                            console.warn(`TACTICAL_TRANSITION ${JSON.stringify({
+                                from: 'FLEE_MOVEMENT', to: 'EMERGENCY_COVER',
+                                priority: 70, predicate: cornered.reason,
+                                transactionRetained: true
+                            })}`);
+                            const coverResult = await executeAction(bot, 'build_shelter', {
+                                emergencyCover: true, threatId: threat.id ?? null
+                            }, deps, actionRun);
+                            console.log(`EMERGENCY_COVER_TERMINAL ${JSON.stringify({
+                                status: coverResult?.status ?? 'unknown',
+                                reason: coverResult?.reason ?? coverResult?.note ?? 'shelter_executor_terminal'
+                            })}`);
+                            return coverResult;
+                        }
+                        return noProgressActionStep(actionRun, step,
+                            'flee: no legal route away from the threat and nothing to seal with — holding position.',
+                            { confined: true, threatId: threat.id ?? null, terminalReason: cornered.reason });
                     }
                     throw err;
                 }

@@ -83,7 +83,10 @@ const DEPENDENCIES = {
     // terse by necessity — this list rides a 4096-token context.
     forage: state => missing([[state.forageNearby, 'ripe food growing within reach']]),
     gather_wood: state => missing([[!state.underground, NEEDS_SURFACE]]),
-    use_skill: state => missing([[state.hasSkills, 'at least one learned skill']])
+    use_skill: state => missing([[state.hasSkills, 'at least one learned skill']]),
+    // Offered whenever torches are held. Whether darkness is worth spending them on
+    // is LORE's judgement, not a survival requirement.
+    place_torches: state => missing([[(state.torchesHeld ?? 0) > 0, 'torches']])
 };
 
 // Actions with no preconditions the world can withhold.
@@ -134,6 +137,7 @@ export function affordanceStateFromBot(bot, context = {}) {
     const blockNearby = matching => !!bot?.findBlock?.({ matching, maxDistance: 6 });
     const state = {
         rawIron: count('raw_iron'),
+        torchesHeld: count('torch'),
         fuel: items.reduce((n, i) => n + (
             FUEL.includes(i.name) || i.name.endsWith('_planks') || i.name.endsWith('_log')
                 ? i.count

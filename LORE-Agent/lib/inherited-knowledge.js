@@ -22,6 +22,20 @@ export const KNOWLEDGE_TOPICS = Object.freeze([
         text: 'A usable home needs a stable floor, enclosed walls, a roof, a clear two-block entrance, navigable interior, and storage/work space. Chests preserve stored resources through death. A crafting table, furnace, chest, and eventually a bed turn cover into a working settlement.'
     },
     {
+        id: 'light-and-mob-spawning',
+        keywords: ['light', 'dark', 'darkness', 'torch', 'lantern', 'spawn', 'mob', 'mine',
+            'tunnel', 'cave', 'lit', 'safe', 'protect'],
+        actions: ['place_torches', 'mine_tunnel', 'mine_stone', 'build_shelter'],
+        text: 'Hostile mobs spawn only where BLOCK light is 0. A torch emits light level 14, '
+            + 'falling by 1 per block, so it suppresses spawning about 13 blocks out and torches '
+            + 'placed roughly 12 apart leave no dark cell between them. Lighting a mine, a shelter '
+            + 'interior, and the ground around a base stops mobs appearing there at all — an unlit '
+            + 'tunnel is somewhere they will keep appearing behind you. Torches are crafted from '
+            + 'one coal or charcoal plus one stick and yield four; charcoal is renewable by smelting '
+            + 'logs, so lighting need never depend on finding coal. Light prevents new spawns but '
+            + 'does not remove mobs that already exist.'
+    },
+    {
         id: 'materials-and-tools',
         keywords: ['wood', 'stone', 'iron', 'diamond', 'netherite', 'tool', 'pickaxe', 'axe', 'shovel', 'ore', 'mine'],
         actions: ['gather_wood', 'craft_tools', 'mine_stone', 'mine_iron'],

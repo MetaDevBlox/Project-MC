@@ -105,7 +105,13 @@ test('every blocked action is rendered with its unmet dependency attached', () =
 });
 
 test('the rendered block stays token-lean enough for a 4096-context planner', () => {
-    assert.ok(formatAffordances(describeAffordances(bare)).length < 1200);
+    // Raised from 1200 to 1250 when place_torches was added: the list is one action
+    // longer and rendered at 1201. The number is a guard against unbounded growth,
+    // not a measured cliff — it is still a small fraction of a 4096 context. If a
+    // future change needs another bump, ask whether the action list has stopped
+    // being an action list.
+    assert.ok(formatAffordances(describeAffordances(bare)).length < 1250,
+        `affordance block is ${formatAffordances(describeAffordances(bare)).length} chars`);
 });
 
 import { affordanceStateFromBot } from '../lib/affordances.js';
