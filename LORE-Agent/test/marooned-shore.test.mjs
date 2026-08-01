@@ -87,3 +87,46 @@ test('both explore dead ends reach for a shore, not just the frontier one', asyn
         'the route-crosses-water branch must try the shore before giving up');
     assert.ok(catchBranch.length > 0);
 });
+
+// LIVE, 2026-08-01 10:12, WITH the marooned escape running:
+//
+//   {"safeGroundReached":true,"swamToShore":true}  moved 2   x11
+//   position drifted (-40.5,62,140.5) -> (-45.58,61.89,141.53) in two minutes
+//
+// The escape fired correctly and the swim succeeded — onto the next sand mound two
+// blocks away. findNearestDrySurfaceSite starts at radius 2 and returns the first
+// hit, and stableDryPatch accepts any cell with 3 of 5 dry neighbours, which a
+// sandbar in shallow ocean satisfies. So the agent crawled along the shallows two
+// blocks at a time, each hop reported as reaching shore, never arriving anywhere it
+// could stand and work.
+//
+// Escaping the water needs somewhere worth escaping TO: connected land with sky,
+// not the next lump of sand.
+test('a marooned escape demands real land, not the next sandbar', async () => {
+    const src = await fs.readFile(new URL('../lib/actions.js', import.meta.url), 'utf8');
+    const helper = src.slice(src.indexOf('async function escapeMaroonedBody'),
+        src.indexOf('async function escapeMaroonedBody') + 1600);
+
+    assert.match(helper, /requireStable:\s*true/,
+        'the destination must be verified connected surface, not a 3-of-5 dry patch');
+    assert.match(helper, /minDistance:\s*(?:[89]|[1-9]\d)/,
+        'a two-block hop is not an escape — the target must be genuinely away from here');
+
+    // ...but a preference, not an ultimatum. The crawl is slow and it is how the
+    // body actually reached shore live, so it must remain available when no
+    // connected surface is in range.
+    const swims = [...helper.matchAll(/swimToVerifiedDryGround\(/g)];
+    assert.equal(swims.length, 2,
+        'prefer real land, then fall back rather than refusing to move');
+});
+
+test('the shore search can be told to require stable connected ground (wiring)', async () => {
+    const src = await fs.readFile(new URL('../lib/actions.js', import.meta.url), 'utf8');
+    const finder = src.slice(src.indexOf('export function findNearestDrySurfaceSite'),
+        src.indexOf('export function findNearestDrySurfaceSite') + 1800);
+
+    assert.match(finder, /requireStable/,
+        'the finder must accept the stronger requirement');
+    assert.match(finder, /isStableSurfacePosition\(/,
+        'and enforce it with the existing connected-surface predicate');
+});

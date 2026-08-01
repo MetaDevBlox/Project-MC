@@ -27,6 +27,7 @@ import { getSelfOxygen } from './oxygen.js';
 import {
     classifyPosition, POSITION_KIND, estimateLocalSurfaceY,
     needsSurfaceRecovery, isDrySurfacePosition, inspectStableSurface,
+    isStableSurfacePosition,
     visibleBlockCandidates, reachableBlockCandidates, isExposedBlock, nearestVisibleEntity,
     canSeeEntity
 } from './perception.js';
@@ -1273,6 +1274,15 @@ async function escapeMaroonedBody(bot) {
     });
     if (!marooned) return false;
     console.log('🏊 Marooned on dry blocks with no dry route out — swimming for a verified shore.');
+    // Aim for genuine connected land first: without this the body crawled the
+    // shallows two blocks at a time, each hop onto the next sand mound reported as
+    // reaching shore.
+    if (await swimToVerifiedDryGround(bot, 64, { minDistance: 8, requireStable: true })) {
+        return true;
+    }
+    // ...but never refuse to move. That crawl is slow and it is genuinely how the
+    // body reached the shore live, so it stays as the fallback for open water where
+    // no connected surface is within range.
     return !!await swimToVerifiedDryGround(bot);
 }
 
@@ -1604,7 +1614,11 @@ function ringOffsets(radius) {
 export function findNearestDrySurfaceSite(bot, {
     maxDistance = 64,
     minDistance = 2,
-    preferred = null
+    preferred = null,
+    // stableDryPatch accepts 3 of 5 dry neighbours, which a sandbar in shallow ocean
+    // satisfies. For escaping water that is not good enough: the body needs somewhere
+    // it can stand and work, so callers may demand verified connected surface.
+    requireStable = false
 } = {}) {
     if (!bot?.entity?.position || typeof bot.blockAt !== 'function') return null;
     const origin = bot.entity.position.floored();
@@ -1626,6 +1640,7 @@ export function findNearestDrySurfaceSite(bot, {
             for (let y = top; y >= bottom; y--) {
                 const feet = new Vec3(origin.x + dx, y, origin.z + dz);
                 if (!dryStandingCell(bot, feet) || !stableDryPatch(bot, feet)) continue;
+                if (requireStable && !isStableSurfacePosition(bot, feet)) continue;
                 candidates.push(feet);
                 break;
             }
@@ -1695,8 +1710,12 @@ export function findReachableDryFrontier(bot, {
     return candidates[0] ?? null;
 }
 
-async function swimToVerifiedDryGround(bot, radius = 64) {
-    let target = findNearestDrySurfaceSite(bot, { maxDistance: radius });
+async function swimToVerifiedDryGround(bot, radius = 64, {
+    minDistance = 2, requireStable = false
+} = {}) {
+    let target = findNearestDrySurfaceSite(bot, {
+        maxDistance: radius, minDistance, requireStable
+    });
     if (!target) {
         const remembered = nearestSurfaceCrumb(bot.entity?.position);
         if (remembered) target = new Vec3(remembered.x, remembered.y, remembered.z);
