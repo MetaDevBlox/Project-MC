@@ -1143,6 +1143,26 @@ function shelterBoundary(bot, feet, dx, dz, maxSpan) {
     return null;
 }
 
+// Threat proximity is a fact about the WORLD, not about the walls. Folding it into
+// the construction verdict meant a physically complete cocoon was reported as a
+// failed build because a creeper stood nearby — 27 times in one night. Three such
+// "failures" tripped the spine's exhaustion limit, which fell back to holding a bare
+// hole; nothing then counted the agent as sheltered, and a zombie killed it there.
+//
+// These are the gaps that mean the structure is genuinely unfinished. Everything
+// else inspectEmergencyShelter reports is about the situation, and the agent cannot
+// build its way out of it.
+export const SHELTER_STRUCTURAL_GAPS = Object.freeze([
+    'interior_position', 'breathable_interior', 'solid_floor', 'stable_floor',
+    'dry_floor', 'solid_roof', 'defensible_exit', 'water_intrusion'
+]);
+
+export function shelterEnclosureComplete(report = {}) {
+    const missing = report.missing ?? [];
+    return !missing.some(gap =>
+        SHELTER_STRUCTURAL_GAPS.includes(gap) || gap.startsWith('enclosure_'));
+}
+
 // The sole emergency-shelter truth predicate. A lease, elapsed timer, previous
 // success, or underground classification can never substitute for this report.
 export function inspectEmergencyShelter(bot, {
@@ -3986,7 +4006,8 @@ export async function sealCurrentPocket(bot) {
     // while this exact diagnosis existed and was thrown away, which is why 56
     // failures produced no evidence anybody could act on.
     return {
-        sealed: verification.valid, cap, feet, verification,
+        // Built, as opposed to safe. isProtectedShelter still answers the second.
+        sealed: shelterEnclosureComplete(verification), cap, feet, verification,
         placedCells: attemptLog.placedCells,
         failedCells: attemptLog.failedCells,
         materialsSpent: Math.max(0, materialsBefore - materialsAfter)
@@ -4889,7 +4910,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                 );
                 if (secured) {
                     const verification = inspectEmergencyShelter(bot);
-                    if (!verification.valid) {
+                    if (!shelterEnclosureComplete(verification)) {
                         const shelterBlocksAfter = bot.inventory.items()
                             .filter(item => isPlaceable(item.name))
                             .reduce((sum, item) => sum + item.count, 0);
