@@ -50,12 +50,40 @@ test('already in the water, the ordinary recovery path owns it', () => {
 test('explore reaches for a shore before reporting no progress (wiring)', async () => {
     const src = await fs.readFile(new URL('../lib/actions.js', import.meta.url), 'utf8');
     const frontierAt = src.indexOf('const verified = findReachableDryFrontier(bot, {');
-    const block = src.slice(frontierAt, frontierAt + 1600);
+    const block = src.slice(frontierAt, frontierAt + 1200);
 
-    assert.match(block, /shouldSwimForShore\(/,
+    assert.match(block, /escapeMaroonedBody\(/,
         'a failed frontier search must ask whether the body is marooned');
-    assert.match(block, /swimToVerifiedDryGround\(/,
-        'and reach for the verified shore routine that already exists');
     assert.match(block, /marooned/,
         'the no-progress reason must name the real situation, not blame the terrain');
+
+    // The escape itself is one routine both dead ends share.
+    const helper = src.slice(src.indexOf('async function escapeMaroonedBody'));
+    assert.match(helper.slice(0, 800), /shouldSwimForShore\(/);
+    assert.match(helper.slice(0, 800), /swimToVerifiedDryGround\(/,
+        'it must reach for the verified shore routine that already exists');
+});
+
+// The live ledger showed explore dead-ending in TWO shapes, not one:
+//
+//   21x  {"safeGroundReached":true,"waterRouteRefused":true,"target":{...}}
+//          the dry-frontier search found nothing            (fixed first)
+//   16x  {"destinationReached":false,"safeGroundReached":true,"waterRouteRefused":true}
+//          A* found no route and the direct line crosses water
+//
+// Both are the same predicament — dry underfoot, water all round, nowhere to walk —
+// and both must reach for the shore rather than reporting a terrain problem.
+test('both explore dead ends reach for a shore, not just the frontier one', async () => {
+    const src = await fs.readFile(new URL('../lib/actions.js', import.meta.url), 'utf8');
+
+    const attempts = [...src.matchAll(/escapeMaroonedBody\(/g)];
+    assert.ok(attempts.length >= 2,
+        `both water dead ends must attempt the shore escape (found ${attempts.length})`);
+
+    // The navigation-impossible branch is the one that was missed.
+    const catchBranch = src.slice(src.indexOf('the selected route cannot be completed'));
+    const preceding = src.slice(0, src.indexOf('the selected route cannot be completed'));
+    assert.match(preceding.slice(-900), /escapeMaroonedBody\(/,
+        'the route-crosses-water branch must try the shore before giving up');
+    assert.ok(catchBranch.length > 0);
 });

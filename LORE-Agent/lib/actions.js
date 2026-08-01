@@ -1256,6 +1256,26 @@ export function shouldSwimForShore({
     return !dryFrontier && waterAdjacent === true && inWater !== true;
 }
 
+// One escape for every way explore can dead-end against water. Returns true when the
+// body actually reached a verified shore, false when it is not marooned or no shore
+// was reachable — the caller reports the outcome.
+//
+// Live, the two dead ends were reported 21 and 16 times respectively and only the
+// first had this escape, so nearly half the attempts still gave up on dry land with
+// water on every side.
+async function escapeMaroonedBody(bot) {
+    const feet = bot.entity.position.floored();
+    const marooned = shouldSwimForShore({
+        dryFrontier: false,
+        waterAdjacent: !!fluidNeighbour(bot, feet)
+            || !!fluidNeighbour(bot, feet.offset(0, -1, 0)),
+        inWater: classifyPosition(bot) === POSITION_KIND.WATER
+    });
+    if (!marooned) return false;
+    console.log('🏊 Marooned on dry blocks with no dry route out — swimming for a verified shore.');
+    return !!await swimToVerifiedDryGround(bot);
+}
+
 // Actions that cannot achieve anything without the body leaving where it stands.
 // Crafting, smelting, holding and shelter work are all legitimate things to do while
 // sealed in, so they are deliberately absent.
@@ -5193,28 +5213,14 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                         preferred: target
                     });
                     if (!verified) {
-                        const feet = bot.entity.position.floored();
-                        const marooned = shouldSwimForShore({
-                            dryFrontier: false,
-                            waterAdjacent: !!fluidNeighbour(bot, feet)
-                                || !!fluidNeighbour(bot, feet.offset(0, -1, 0)),
-                            inWater: classifyPosition(bot) === POSITION_KIND.WATER
-                        });
-                        if (marooned) {
-                            console.log('🏊 Marooned on dry blocks with no dry route out — swimming for a verified shore.');
-                            const shore = await swimToVerifiedDryGround(bot);
-                            if (shore) {
-                                return completeActionStep(actionRun, step, {
-                                    safeGroundReached: true, swamToShore: true
-                                });
-                            }
-                            return noProgressActionStep(actionRun, step,
-                                'explore: marooned — no dry route out of here and no reachable shore within range.',
-                                { safeGroundReached: false, marooned: true, target });
+                        if (await escapeMaroonedBody(bot)) {
+                            return completeActionStep(actionRun, step, {
+                                safeGroundReached: true, swamToShore: true
+                            });
                         }
                         return noProgressActionStep(actionRun, step,
-                            'explore: no verified dry terrain continues in that direction; staying on known ground instead of entering open water.',
-                            { safeGroundReached: true, waterRouteRefused: true, target });
+                            'explore: no dry route continues from here and no reachable shore within range.',
+                            { safeGroundReached: false, marooned: true, waterRouteRefused: true, target });
                     }
                     target = { x: verified.x, z: verified.z };
                 }
@@ -5247,6 +5253,14 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                     // wall/underground case below retains its carving escape.
                     if (isDrySurfacePosition(bot)
                         && directRouteCrossesWater(bot, navigationStart, target)) {
+                        // Every land route out crosses water. If the body is ringed by
+                        // it, that is not a bad target — it is a marooned body, and the
+                        // shore is the only way off.
+                        if (await escapeMaroonedBody(bot)) {
+                            return completeActionStep(actionRun, step, {
+                                safeGroundReached: true, swamToShore: true
+                            });
+                        }
                         return noProgressActionStep(actionRun, step,
                             'explore: the selected route cannot be completed without leaving dry terrain.',
                             {
