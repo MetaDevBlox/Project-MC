@@ -353,6 +353,17 @@ export function survivalActionAllowed(action, phase = {}, args = {}, establishin
     return { allowed: true, reason: null };
 }
 
+// A hold exists to sit out the dark. Release needs a SAFE daylight exit — no hostile
+// within eight blocks — and live that never came: a mob parked outside the cocoon
+// kept the flag false through a whole day-night cycle, and the agent sat sealed and
+// idle for over half an hour at full health, producing no actions at all.
+//
+// Past this, daylight alone is enough. assessShelterExit still governs whether the
+// walls actually open and re-checks hostiles itself, so this only releases the outer
+// mode lock and lets the agent reconsider instead of waiting on a mob to wander off.
+// A Minecraft night is roughly nine real minutes; a full cycle about twenty.
+export const NIGHT_HOLD_MAX_MS = 12 * 60 * 1000;
+
 export function nightHoldReleaseReason({
     safeDaylightExit = false,
     breach = false,
@@ -360,12 +371,16 @@ export function nightHoldReleaseReason({
     waterIntrusion = false,
     displacement = false,
     inventoryChange = false,
-    higherPriorityEmergency = false
+    higherPriorityEmergency = false,
+    heldMs = 0,
+    night = true
 } = {}) {
     if (higherPriorityEmergency) return 'higher_priority_emergency';
     if (damage) return 'damage_during_hold';
     if (waterIntrusion) return 'water_intrusion';
     if (safeDaylightExit) return 'verified_safe_daylight_exit';
+    // Still dark? Then the hold is doing its job however long it has run.
+    if (!night && heldMs > NIGHT_HOLD_MAX_MS) return 'hold_outlasted_night';
     if (breach || displacement) return 'shelter_breach_or_displacement';
     if (inventoryChange) return 'inventory_changed';
     return null;

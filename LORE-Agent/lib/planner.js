@@ -1921,6 +1921,8 @@ export function startPlanner(bot, deps) {
                         && hold.inventoryKey !== holdInventoryKey;
                     const holdRelease = nightHoldReleaseReason({
                         safeDaylightExit: hold?.experiencedHostilePeriod === true && daylightSafe,
+                        heldMs: hold?.enteredAt ? Date.now() - hold.enteredAt : 0,
+                        night: nightNow,
                         breach: !shelteredNow && !cavityStillSafe,
                         damage: damaged,
                         waterIntrusion: classifyPosition(bot) === POSITION_KIND.WATER,
