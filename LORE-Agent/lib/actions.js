@@ -1240,6 +1240,22 @@ function shelterSolidProbe(bot) {
 // first (it encodes the intent of the plan), then every other solid neighbour in
 // order. This is the fix for 56 live shelter failures in which 50 attempts placed
 // nothing at all: each cell had exactly one chance, against one hard-coded block.
+// Marooned: standing on dry blocks with water on every side and no dry route out.
+//
+// Land navigation treats water as a hard boundary, so a one-block island can never
+// produce a dry frontier — and because the FEET cell is air, classifyPosition calls
+// it SURFACE rather than WATER, so goToSurface (which owns swimToVerifiedDryGround)
+// is never reached. Live: an agent sat on a sand block in the ocean at night with
+// two kelp, failing explore 86 times while blaming the terrain.
+//
+// A body already submerged is deliberately excluded: that case classifies as WATER
+// and the ordinary recovery path handles it.
+export function shouldSwimForShore({
+    dryFrontier = false, waterAdjacent = false, inWater = false
+} = {}) {
+    return !dryFrontier && waterAdjacent === true && inWater !== true;
+}
+
 // Actions that cannot achieve anything without the body leaving where it stands.
 // Crafting, smelting, holding and shelter work are all legitimate things to do while
 // sealed in, so they are deliberately absent.
@@ -5177,6 +5193,25 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                         preferred: target
                     });
                     if (!verified) {
+                        const feet = bot.entity.position.floored();
+                        const marooned = shouldSwimForShore({
+                            dryFrontier: false,
+                            waterAdjacent: !!fluidNeighbour(bot, feet)
+                                || !!fluidNeighbour(bot, feet.offset(0, -1, 0)),
+                            inWater: classifyPosition(bot) === POSITION_KIND.WATER
+                        });
+                        if (marooned) {
+                            console.log('🏊 Marooned on dry blocks with no dry route out — swimming for a verified shore.');
+                            const shore = await swimToVerifiedDryGround(bot);
+                            if (shore) {
+                                return completeActionStep(actionRun, step, {
+                                    safeGroundReached: true, swamToShore: true
+                                });
+                            }
+                            return noProgressActionStep(actionRun, step,
+                                'explore: marooned — no dry route out of here and no reachable shore within range.',
+                                { safeGroundReached: false, marooned: true, target });
+                        }
                         return noProgressActionStep(actionRun, step,
                             'explore: no verified dry terrain continues in that direction; staying on known ground instead of entering open water.',
                             { safeGroundReached: true, waterRouteRefused: true, target });
