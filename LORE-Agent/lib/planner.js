@@ -68,6 +68,7 @@ import {
 } from './action-result.js';
 import {
     INTENT_PRIORITY, SURVIVAL_THRESHOLDS, currentStateRevision, enterNightHold,
+    reconcileSurfaceRecovery,
     refreshNightHold, exitNightHold, isNightHoldActive, getSurvivalControlState,
     intentSemanticKey, intentIsStale, incrementControlMetric,
     failedFoodSectors, recordFailedFoodSector, recordFoodForSector,
@@ -2079,6 +2080,18 @@ export function startPlanner(bot, deps) {
                 // What the ground says, not just the clock. Under a dark-forest
                 // canopy the light stays low enough for hostiles all day, so a
                 // purely time-based dusk window opened far too late to finish cover.
+                // Close a surface-recovery episode the world has already satisfied,
+                // BEFORE the spine reads it. Its only exit used to live inside
+                // goToSurface, which explore skips once the body is above ground —
+                // so a persisted episode standing at its own goal forced explore on
+                // every cycle from boot, forever, and survived restarts.
+                const recoveryEnded = reconcileSurfaceRecovery({
+                    needsRecovery: needsSurfaceRecovery(bot),
+                    stableSurface: isStableSurfacePosition(bot)
+                });
+                if (recoveryEnded) {
+                    console.log(`🧭 Surface recovery closed: ${recoveryEnded}.`);
+                }
                 const localDanger = assessLocalDanger(bot, { night: nightNow });
                 const duskStart = duskWindowStart(localDanger);
                 const daylightIsSafe = safeDaylightNow({ night: nightNow, danger: localDanger })

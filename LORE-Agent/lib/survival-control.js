@@ -637,6 +637,43 @@ export function getSurfaceRecovery() {
         : null;
 }
 
+// A climb that has gained no height for this long is not a climb.
+export const SURFACE_RECOVERY_STALL_MS = 90 * 1000;
+
+// The episode's goal, stated as a fact about the world rather than as a place in
+// the code. endSurfaceRecovery used to be reachable ONLY from inside goToSurface,
+// and explore only calls goToSurface when needsSurfaceRecovery(bot) is true — so the
+// single exit was skipped exactly when the goal had been reached. Live, a persisted
+// episode whose `best` was the body's own position forced explore on every planner
+// cycle from boot, forever.
+export function surfaceRecoverySatisfied({
+    needsRecovery = false, stableSurface = false
+} = {}) {
+    return needsRecovery === false && stableSurface === true;
+}
+
+export function surfaceRecoveryStalled({ now = Date.now() } = {}) {
+    const recovery = state.recoveryMode;
+    if (recovery?.name !== CONTROL_MODE.SURFACE_RECOVERY) return false;
+    const last = recovery.lastProgressAt ?? recovery.at ?? now;
+    return now - last > SURFACE_RECOVERY_STALL_MS;
+}
+
+// Close the episode against observed reality, from anywhere. Returns the reason it
+// ended, or null if the climb is genuinely still in progress.
+export function reconcileSurfaceRecovery(world = {}, { now = Date.now() } = {}) {
+    if (state.recoveryMode?.name !== CONTROL_MODE.SURFACE_RECOVERY) return null;
+    if (surfaceRecoverySatisfied(world)) {
+        endSurfaceRecovery('already_on_stable_surface');
+        return 'already_on_stable_surface';
+    }
+    if (surfaceRecoveryStalled({ now })) {
+        endSurfaceRecovery('stalled_no_height_gain');
+        return 'stalled_no_height_gain';
+    }
+    return null;
+}
+
 export function endSurfaceRecovery(reason = 'verified_stable_surface') {
     if (state.recoveryMode?.name !== CONTROL_MODE.SURFACE_RECOVERY) return false;
     state.lastRecovery = { ...state.recoveryMode, endedAt: Date.now(), reason };
