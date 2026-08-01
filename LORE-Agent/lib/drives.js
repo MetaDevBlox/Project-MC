@@ -117,6 +117,10 @@ function chooseDirective({
     inWater = false,
     surfaceRecoveryActive = false,
     readiness = null,
+    // The food policy's verdict on whether held food may be spent right now. Without
+    // it the readiness gate can demand an impossible meal — see the eighty-minute
+    // idle deadlock in test/eat-reserve-deadlock.test.mjs.
+    canEatNow = true,
     // Consumed by survivalDirective's exhaustion gate above, not by the choice itself.
     failureStreaks = {}
 }) {
@@ -124,7 +128,7 @@ function chooseDirective({
     // physically complete cabin is under our feet, daylight is clear, and only
     // fixtures remain, finish that short safe job before leaving shelter behind.
     if (!hasHome && finishHomeNow) {
-        if (readiness?.canBuildHouse === false) return readinessDependencyAction(readiness);
+        if (readiness?.canBuildHouse === false) return readinessDependencyAction(readiness, { canEatNow });
         return {
             action: 'build_house',
             reason: 'standing safely at the finished cabin in daylight — installing its final home fixtures',
@@ -300,7 +304,7 @@ function chooseDirective({
             };
         }
         if (hasConstructionSite && shellNearlyDone && placeableBlocks > 0) {
-            if (readiness?.canBuildHouse === false) return readinessDependencyAction(readiness);
+            if (readiness?.canBuildHouse === false) return readinessDependencyAction(readiness, { canEatNow });
             return {
                 action: 'build_house',
                 reason: 'the shell is nearly closed - finishing it is faster than digging, and the house itself is tonight\'s cover'
@@ -465,7 +469,7 @@ function chooseDirective({
             : HOUSE_BLOCKS;
         const ready = target === 0 || placeableBlocks >= target;
         if (ready) {
-            if (readiness?.canBuildHouse === false) return readinessDependencyAction(readiness);
+            if (readiness?.canBuildHouse === false) return readinessDependencyAction(readiness, { canEatNow });
             return { action: 'build_house', reason: hasConstructionSite
                 ? `construction batch ready (${placeableBlocks} blocks; ${remaining ?? 'unknown'} cabin cells remain)`
                 : `I have ${placeableBlocks} blocks — establishing a persistent home site` };

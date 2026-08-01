@@ -96,12 +96,17 @@ export function survivalReadiness({
     };
 }
 
-export function readinessDependencyAction(readiness = {}) {
+// `canEatNow` is the food policy's verdict, passed in rather than assumed. Live, the
+// gate answered hunger_low with "idle and eat what you hold" while the policy was
+// protecting the reserve and refusing to eat — the agent idled for eighty minutes
+// with three steaks in its pack. If the food cannot be spent, the answer is to go
+// and get more, which terminates.
+export function readinessDependencyAction(readiness = {}, { canEatNow = true } = {}) {
     const reasons = new Set(readiness.buildHouseBlockedBy ?? []);
     if (reasons.has('unsafe_daylight')) {
         return { action: 'idle', args: { survivalDependency: 'wait_for_safe_exit' }, reason: 'waiting for a safe daylight construction window' };
     }
-    if (reasons.has('hunger_low') && (readiness.foodReserve ?? 0) > 0) {
+    if (reasons.has('hunger_low') && (readiness.foodReserve ?? 0) > 0 && canEatNow) {
         return { action: 'idle', args: { survivalDependency: 'eat_existing_food' }, reason: 'eating held food before beginning committed construction' };
     }
     if (reasons.has('food_reserve_low') || reasons.has('hunger_low')) {

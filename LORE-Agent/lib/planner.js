@@ -55,6 +55,7 @@ import {
 import {
     assessLocalDanger, duskWindowStart, safeDaylightNow
 } from './local-danger.js';
+import { foodPolicy } from './food-policy.js';
 import { formatInfrastructurePrompt } from './infrastructure.js';
 import { describeAffordances, formatAffordances, affordanceStateFromBot } from './affordances.js';
 import { validateActionObjective } from './action-compatibility.js';
@@ -2190,6 +2191,13 @@ export function startPlanner(bot, deps) {
                     // bag is an inconvenience, not the strand.
                     toolCritical: !!lastPickaxeCondition(bot)?.critical,
                     readiness,
+                    // Whether the food policy will actually release a portion right
+                    // now. Without this the readiness gate can answer hunger_low with
+                    // "eat what you hold" while the policy protects the reserve, and
+                    // the agent idles on a full pack — eighty live minutes of it.
+                    canEatNow: foodPolicy({
+                        food: bot.food, health: bot.health, edibles: edibleCount(bot)
+                    }).eat,
                     // The spine stays pure; the history it needs is handed in.
                     failureStreaks: outcomeLog.streaks()
                 });
