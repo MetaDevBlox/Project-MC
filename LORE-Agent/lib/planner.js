@@ -2095,7 +2095,9 @@ export function startPlanner(bot, deps) {
                 if (recoveryEnded) {
                     console.log(`🧭 Surface recovery closed: ${recoveryEnded}.`);
                 }
-                const localDanger = assessLocalDanger(bot, { night: nightNow });
+                const localDanger = assessLocalDanger(bot, {
+                    night: nightNow, insideShelter: isProtectedShelter(bot)
+                });
                 const duskStart = duskWindowStart(localDanger);
                 const daylightIsSafe = safeDaylightNow({ night: nightNow, danger: localDanger })
                     && !nearestHostile(bot, 10);

@@ -33,23 +33,30 @@ export function localDangerLevel({
     night = false,
     canopyCover = 0,
     hostilesNearby = 0,
-    escapeSectors = 4
+    escapeSectors = 4,
+    // Inside verified cover, a roof overhead and no open sector are what the walls
+    // are FOR. Reading them as hazards made a sealed cocoon score ELEVATED forever,
+    // which pulled the dusk window from 9000 back to 7500 and put the agent straight
+    // back into a hold — live, it sat in one spot for seven in-game days.
+    insideShelter = false
 } = {}) {
     const reasons = [];
-    const closedCanopy = canopyCover >= CLOSED_CANOPY_COVER;
+    const closedCanopy = !insideShelter && canopyCover >= CLOSED_CANOPY_COVER;
+    const exposedSectors = insideShelter ? 4 : escapeSectors;
     if (closedCanopy) reasons.push('closed_canopy');
     if (hostilesNearby >= 3) reasons.push('hostile_density');
     else if (hostilesNearby >= 1) reasons.push('hostile_nearby');
-    if (escapeSectors <= 1) reasons.push('no_escape_route');
-    else if (escapeSectors <= 2) reasons.push('few_escape_routes');
-    if (night) reasons.push('hostile_hours');
+    if (exposedSectors <= 1) reasons.push('no_escape_route');
+    else if (exposedSectors <= 2) reasons.push('few_escape_routes');
+    if (night && !insideShelter) reasons.push('hostile_hours');
 
     // Cornered with something already hunting is the shape of a creeper death: the
     // blast radius covers every cell the body can still reach.
-    const cornered = hostilesNearby >= 1 && escapeSectors <= 1;
+    const cornered = hostilesNearby >= 1 && exposedSectors <= 1;
     const dangerous = hostilesNearby >= 3 || cornered
-        || (night && closedCanopy) || (night && escapeSectors === 0);
-    const elevated = closedCanopy || hostilesNearby >= 1 || escapeSectors <= 2 || night;
+        || (night && closedCanopy) || (night && exposedSectors === 0);
+    const elevated = closedCanopy || hostilesNearby >= 1 || exposedSectors <= 2
+        || (night && !insideShelter);
 
     return {
         level: dangerous ? DANGER.DANGEROUS : elevated ? DANGER.ELEVATED : DANGER.CLEAR,
@@ -130,10 +137,12 @@ export function escapeSectorsAt(bot, feet, { depth = ESCAPE_SECTOR_DEPTH } = {})
     return open;
 }
 
-export function assessLocalDanger(bot, { night = false, hostileRadius = HOSTILE_DENSITY_RADIUS } = {}) {
+export function assessLocalDanger(bot, {
+    night = false, hostileRadius = HOSTILE_DENSITY_RADIUS, insideShelter = false
+} = {}) {
     const feet = bot?.entity?.position?.floored?.();
     if (!feet || typeof bot.blockAt !== 'function') {
-        return localDangerLevel({ night });
+        return localDangerLevel({ night, insideShelter });
     }
     let hostilesNearby = 0;
     try {
@@ -150,6 +159,7 @@ export function assessLocalDanger(bot, { night = false, hostileRadius = HOSTILE_
 
     return localDangerLevel({
         night,
+        insideShelter,
         canopyCover: canopyCoverAt(bot, feet),
         hostilesNearby,
         escapeSectors: escapeSectorsAt(bot, feet)
