@@ -4940,11 +4940,15 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                 // runs in one live ledger. Worse, each one was recorded as a habit
                 // SUCCESS, inflating the very action that already outnumbered
                 // build_house 138 to 1.
-                if (isProtectedShelter(bot)) {
+                // Guard and success rule must ask the same question: while they
+                // disagreed, a nearby mob made this "succeed" 32x placing nothing.
+                const standingSafe = isProtectedShelter(bot);
+                if (standingSafe || shelterEnclosureComplete(shelterState.lastVerification ?? {})) {
                     return failPrecondition(actionRun, step,
-                        'build_shelter: the current enclosure is already physically verified; remain sheltered instead of rebuilding it.', {
+                        'build_shelter: the enclosure here is already complete; remain sheltered instead of rebuilding it.', {
                         sealed: true,
                         alreadySatisfied: true,
+                        threatClear: standingSafe,
                         verification: shelterState.lastVerification,
                         shelterKind: shelterState.kind,
                         site: shelterState.site

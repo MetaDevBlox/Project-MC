@@ -69,3 +69,27 @@ test('building succeeds on structure; being safe still needs the threat clear (w
     assert.match(prot, /report\.valid/,
         'am-I-safe-now must still account for creepers and line of sight');
 });
+
+// LIVE REGRESSION, fresh world day 0, caused by the split above:
+//
+//   32x build_shelter / completed, median gap 367ms, 30-67ms each,
+//       blocksConsumed absent, itemDeltas {} — nothing was built, 32 times.
+//
+// The entry guard asks isProtectedShelter (structural AND threat); the success rule
+// now asks structural only. With a mob loitering, the guard does not fire, the
+// action finds the cocoon already standing, and reports COMPLETED — at body-loop
+// speed, each one recorded as a productive success and fed to the habit learner.
+//
+// This is the exact storm the original guard was written to stop (41 of 43 runs in
+// one night). The two predicates have to be the same question: "is there anything
+// left to build here?"
+test('a finished enclosure is not rebuilt just because a mob is nearby', async () => {
+    const src = await fs.readFile(new URL('../lib/actions.js', import.meta.url), 'utf8');
+    const caseStart = src.indexOf("case 'build_shelter': {");
+    const guard = src.slice(caseStart, caseStart + 1400);
+
+    assert.match(guard, /shelterEnclosureComplete\(/,
+        'the rebuild guard must ask the same question the success rule answers');
+    assert.match(guard, /alreadySatisfied/,
+        'and report it as an already-satisfied precondition, not a fresh success');
+});
