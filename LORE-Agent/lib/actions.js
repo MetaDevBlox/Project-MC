@@ -2159,13 +2159,28 @@ function siteFillItem(bot) {
 // down, fill the hollows up, then hand a clean pad to the builder.
 //
 // Returns { work, done } — `done` means the pad is ready, so the caller can proceed.
+// Whether it is safe to be standing still moving earth.
+//
+// This used to be nearestHostile(bot, 10), which halted every terraform pass while
+// a mob merely EXISTED within ten blocks. The creeper reflex fires at seven, so a
+// creeper parked between the two stopped construction indefinitely and nothing
+// engaged it: 28 build_house attempts, zero blocks moved, cabin at 0/80, for an
+// hour. The danger model already answers the real question and is what the dusk
+// window and the shelter-exit gate use.
+export function terraformBlockedReason(danger = {}) {
+    return danger.level === DANGER.DANGEROUS ? 'local_conditions_dangerous' : null;
+}
+
 export async function prepareBuildSite(bot, anchor, cells) {
     const w = Math.max(...cells.map(c => c.dx)) + 1;
     const d = Math.max(...cells.map(c => c.dz)) + 1;
     const h = Math.max(...cells.map(c => c.dy)) + 1;
     const survey = surveyBuildSite(bot, anchor, w, d, h);
     const plan = terraformPlan({ targetY: anchor.y - 1, columns: survey.columns });
-    if (plan.work === 0) return { work: 0, done: true };
+    if (plan.work === 0) return { work: 0, done: true, blockedBy: null };
+
+    const blockedBy = terraformBlockedReason(assessLocalDanger(bot, { night: isNight(bot) }));
+    if (blockedBy) return { work: 0, done: false, blockedBy };
 
     let acted = 0;
     // Obstructions first, reachable base upward. The old top-down order asked
@@ -2173,7 +2188,6 @@ export async function prepareBuildSite(bot, anchor, cells) {
     // triggered the unstick reflex without clearing the pad.
     for (const pos of [...plan.clear, ...plan.cut]) {
         if (acted >= TERRAFORM_BATCH) break;
-        if (nearestHostile(bot, 10)) break;
         const block = bot.blockAt(new Vec3(pos.x, pos.y, pos.z));
         if (!block || block.boundingBox !== 'block') continue;
         if (await digBlockAndCollect(bot, new Vec3(pos.x, pos.y, pos.z))) acted++;
@@ -2181,7 +2195,6 @@ export async function prepareBuildSite(bot, anchor, cells) {
     // Then raise the hollows, cheapest material first — a floor is a floor.
     for (const pos of plan.fill) {
         if (acted >= TERRAFORM_BATCH) break;
-        if (nearestHostile(bot, 10)) break;
         const target = new Vec3(pos.x, pos.y, pos.z);
         if (!isReplaceable(bot.blockAt(target))) continue;
         const fill = siteFillItem(bot);
@@ -2192,7 +2205,7 @@ export async function prepareBuildSite(bot, anchor, cells) {
     const after = surveyBuildSite(bot, anchor, w, d, h);
     const remaining = terraformPlan({ targetY: anchor.y - 1, columns: after.columns }).work;
     if (acted) console.log(`🚜 Levelling the site — ${acted} blocks moved, ${remaining} left.`);
-    return { work: acted, done: remaining === 0 };
+    return { work: acted, done: remaining === 0, blockedBy: null };
 }
 
 // A finished house establishes a local grade. Creeper blasts inside this small
@@ -2514,6 +2527,11 @@ async function buildHouse(bot, deps, actionRun, parentStep) {
         // Truthy-but-not-an-ActionResult: the caller reads that as real work done, so
         // levelling counts as progress and the next pass continues the earthworks.
         if (!prepared.done) {
+            if (prepared.blockedBy) {
+                return noProgressActionStep(actionRun, parentStep,
+                    `build_house: site preparation is held while ${prepared.blockedBy}.`,
+                    { terraforming: true, earthworkBlocks: 0, blockedBy: prepared.blockedBy });
+            }
             return {
                 sitePrepared: prepared.work > 0,
                 terraforming: true,
