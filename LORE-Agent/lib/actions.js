@@ -1240,6 +1240,31 @@ function shelterSolidProbe(bot) {
 // first (it encodes the intent of the plan), then every other solid neighbour in
 // order. This is the fix for 56 live shelter failures in which 50 attempts placed
 // nothing at all: each cell had exactly one chance, against one hard-coded block.
+// Actions that cannot achieve anything without the body leaving where it stands.
+// Crafting, smelting, holding and shelter work are all legitimate things to do while
+// sealed in, so they are deliberately absent.
+export const TRAVEL_ACTIONS = Object.freeze([
+    'explore', 'hunt_food', 'gather_wood', 'mine_stone', 'mine_iron',
+    'forage', 'recover_items', 'collect_items', 'return_home', 'build_house'
+]);
+
+// Can this body travel, and if not, whose fault is it?
+//
+// Opening an enclosure used to happen ONLY inside goToSurface, which runs only when
+// needsSurfaceRecovery(bot) is true. A bunker dug at surface level is not "surface
+// recovery", so the body sealed itself in on open ground and no routine was allowed
+// to open the door again. Live: 231 actions, one productive, position unchanged for
+// twenty-five minutes, while explore blamed the terrain ("no verified dry terrain
+// continues in that direction") for walls the agent had built itself.
+//
+// Pure: the caller supplies what it observed and performs the opening.
+export function travelEnclosureBlock({ sealed = false, exit = {} } = {}) {
+    if (!sealed) return { blocked: false, open: false, reason: null };
+    return exit.safe === true
+        ? { blocked: false, open: true, reason: null }
+        : { blocked: true, open: false, reason: `sealed_in:${exit.reason ?? 'unsafe_exit'}` };
+}
+
 async function tryPlaceShelterBlock(bot, target, ref, face) {
     const existing = bot.blockAt(target);
     if (existing?.boundingBox === 'block' && !isFullShelterBlock(existing)) {
@@ -4195,6 +4220,27 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
         if (!survivalPermission.allowed) {
             return failPrecondition(actionRun, step,
                 `${action}: unavailable while ${survivalPermission.reason}`);
+        }
+        // A sealed body cannot travel. Opening its own enclosure used to be possible
+        // only during surface recovery, so a bunker on level ground was a trap: every
+        // travel action failed in milliseconds and blamed the terrain.
+        //
+        // Scoped to a body that does NOT need surface recovery. A buried or
+        // underground body is goToSurface's business — it retraces, carves and climbs
+        // out — and intercepting it here would replace digging with a refusal.
+        if (TRAVEL_ACTIONS.includes(action) && !needsSurfaceRecovery(bot) && isSealedIn(bot)) {
+            const enclosure = travelEnclosureBlock({
+                sealed: true, exit: assessShelterExit(bot)
+            });
+            if (enclosure.blocked) {
+                return failPrecondition(actionRun, step,
+                    `${action}: sealed inside cover and opening it is unsafe (${enclosure.reason}).`,
+                    { sealedIn: true, exitBlocked: enclosure.reason });
+            }
+            if (enclosure.open) {
+                console.log(`🧱 Opening the enclosure so ${action} can leave.`);
+                await openShelterDoorway(bot);
+            }
         }
         if (action === 'build_house') {
             const required = Math.min(CONSTRUCTION_BATCH_BLOCKS,
