@@ -1143,6 +1143,46 @@ function shelterBoundary(bot, feet, dx, dz, maxSpan) {
     return null;
 }
 
+// Material that can be dug back out with bare hands. Sealing a cocoon with
+// cobblestone while carrying no pickaxe produces a cell, not a shelter:
+// inspectEmergencyShelter correctly reports no defensible exit, the build counts as
+// failed, and three such failures drop the agent into a bare hole for the night.
+// Live: 21 consecutive defensible_exit failures with walls and roof both verified.
+const HAND_DIGGABLE_WALL = /^(?:dirt|coarse_dirt|rooted_dirt|grass_block|mud|clay|moss_block|snow_block)$/;
+
+// Wall material in preference order: something the body can reopen comes first,
+// then everything else. Being sealed behind stone still beats standing outside at
+// night, so nothing is excluded — only reordered.
+export function shelterWallCandidates(items = [], { hasPickaxe = false } = {}) {
+    const placeable = items
+        .filter(item => isPlaceable(item.name) && (item.count ?? 0) > 0)
+        .map(item => item.name);
+    const unique = [...new Set(placeable)];
+    if (hasPickaxe) return unique;
+    return unique.sort((a, b) =>
+        Number(HAND_DIGGABLE_WALL.test(b)) - Number(HAND_DIGGABLE_WALL.test(a)));
+}
+
+function shelterMaterialSelector(bot) {
+    const order = shelterWallCandidates(bot.inventory.items(), {
+        hasPickaxe: !!invItem(bot, item => item.name.endsWith('_pickaxe'))
+    });
+    if (!order.length) return item => isPlaceable(item.name);
+    return item => item.name === order[0]
+        || (order.indexOf(item.name) > 0 && !invItem(bot, other => other.name === order[0]));
+}
+
+// Why an earthworks pass moved nothing. Returning the zero without the reason is
+// what let build_house repeat the same futile pass ten times in a row.
+export function terraformShortfall({
+    moved = 0, fillPlanned = 0, hasFill = true, cutPlanned = 0, canDig = true
+} = {}) {
+    if (moved > 0) return null;
+    if (fillPlanned > 0 && !hasFill) return 'no_fill_material';
+    if (cutPlanned > 0 && !canDig) return 'no_tool_for_earthworks';
+    return null;
+}
+
 // Threat proximity is a fact about the WORLD, not about the walls. Folding it into
 // the construction verdict meant a physically complete cocoon was reported as a
 // failed build because a creeper stood nearby — 27 times in one night. Three such
@@ -1372,13 +1412,14 @@ export function travelEnclosureBlock({ sealed = false, exit = {} } = {}) {
         : { blocked: true, open: false, reason: `sealed_in:${exit.reason ?? 'unsafe_exit'}` };
 }
 
-async function tryPlaceShelterBlock(bot, target, ref, face) {
+async function tryPlaceShelterBlock(bot, target, ref, face,
+    materialSelector = shelterMaterialSelector(bot)) {
     const existing = bot.blockAt(target);
     if (existing?.boundingBox === 'block' && !isFullShelterBlock(existing)) {
         if (!bot.canDigBlock(existing) || fluidNeighbour(bot, target)) return 0;
         await bot.dig(existing).catch(() => {});
     }
-    const first = await tryPlace(bot, target, ref, face);
+    const first = await tryPlace(bot, target, ref, face, materialSelector);
     if (first) return first;
 
     for (const choice of placementReferences(target, {
@@ -1387,7 +1428,7 @@ async function tryPlaceShelterBlock(bot, target, ref, face) {
         const alternative = new Vec3(choice.reference.x, choice.reference.y, choice.reference.z);
         if (ref && alternative.equals(ref)) continue;   // already refused above
         const placed = await tryPlace(bot, target, alternative,
-            new Vec3(choice.face.x, choice.face.y, choice.face.z));
+            new Vec3(choice.face.x, choice.face.y, choice.face.z), materialSelector);
         if (placed) return placed;
     }
     return 0;
@@ -2225,7 +2266,17 @@ export async function prepareBuildSite(bot, anchor, cells) {
     const after = surveyBuildSite(bot, anchor, w, d, h);
     const remaining = terraformPlan({ targetY: anchor.y - 1, columns: after.columns }).work;
     if (acted) console.log(`🚜 Levelling the site — ${acted} blocks moved, ${remaining} left.`);
-    return { work: acted, done: remaining === 0, blockedBy: null };
+    const shortfall = terraformShortfall({
+        moved: acted,
+        fillPlanned: plan.fill.length,
+        hasFill: !!siteFillItem(bot),
+        cutPlanned: plan.cut.length + plan.clear.length,
+        canDig: plan.cut.concat(plan.clear).some(pos => {
+            const block = bot.blockAt(new Vec3(pos.x, pos.y, pos.z));
+            return !block || block.boundingBox !== 'block' || canHarvestBlock(bot, block);
+        })
+    });
+    return { work: acted, done: remaining === 0, blockedBy: shortfall };
 }
 
 // A finished house establishes a local grade. Creeper blasts inside this small
@@ -2547,6 +2598,14 @@ async function buildHouse(bot, deps, actionRun, parentStep) {
         // Truthy-but-not-an-ActionResult: the caller reads that as real work done, so
         // levelling counts as progress and the next pass continues the earthworks.
         if (!prepared.done) {
+            if (prepared.blockedBy === 'no_tool_for_earthworks') {
+                console.log('🏠 The site needs cutting and nothing here can harvest it — crafting a tool first.');
+                return executeAction(bot, 'craft_tools', {}, deps, actionRun);
+            }
+            if (prepared.blockedBy === 'no_fill_material') {
+                console.log('🏠 The pad needs filling and nothing is left to fill it with — gathering first.');
+                return executeAction(bot, 'mine_stone', {}, deps, actionRun);
+            }
             if (prepared.blockedBy) {
                 return noProgressActionStep(actionRun, parentStep,
                     `build_house: site preparation is held while ${prepared.blockedBy}.`,
