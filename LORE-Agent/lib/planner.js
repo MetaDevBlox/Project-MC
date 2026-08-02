@@ -36,7 +36,8 @@ import {
     formatPeopleLine, formatStandingOffers, verifyCommitmentsNear, verifiedHomeOffer
 } from './people.js';
 import {
-    siteState, listBlueprints, isProvisionalHome, completionNear, siteEvidenceArea
+    siteState, listBlueprints, isProvisionalHome, completionNear, siteEvidenceArea,
+    buildStatusLine
 } from './architecture.js';
 import { isProperMaterial, buildableStock } from './materials.js';
 import { FORAGE_SOURCES, FORAGE_RADIUS, ripeForageBlocks } from './forage.js';
@@ -932,6 +933,8 @@ export function startPlanner(bot, deps) {
     // Asks the question no single component was asking: is the AGENT getting
     // anywhere, as opposed to whether each action did what it said it would.
     const progressMonitor = createProgressMonitor();
+    // Deduped so the line marks transitions, not every cycle.
+    let lastBuildStatus = null;
     const foodSearch = createFoodSearchNavigator({
         blockedSectors: failedFoodSectors(),
         onReject: rejected => recordFailedFoodSector(rejected),
@@ -2168,6 +2171,13 @@ export function startPlanner(bot, deps) {
                 // THE SURVIVAL SPINE: acute safety and commitments already chosen
                 // outrank deliberation. Ordinary daylight readiness is advisory, so
                 // the model retains free choice of goal, site, route, and architecture.
+                const buildStatus = buildStatusLine({
+                    site: constructionSite, readiness
+                });
+                if (buildStatus !== lastBuildStatus) {
+                    lastBuildStatus = buildStatus;
+                    console.log(buildStatus);
+                }
                 const directive = survivalDirective({
                     hasHome: !!getHome(),
                     hasConstructionSite: !!constructionSite.blueprint,

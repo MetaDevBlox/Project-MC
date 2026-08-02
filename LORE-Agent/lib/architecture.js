@@ -408,6 +408,25 @@ export function siteState() {
     return { ...site, palette, provisional };
 }
 
+// One line saying whether the cabin can progress, and if not, what is stopping it.
+//
+// buildHouseBlockedBy was only ever reported when build_house actually RAN. When the
+// spine never selected it, or the readiness gate refused it silently, nothing said
+// so anywhere — a whole world reached 1,482 actions and 0 verified cabin cells with
+// no log line explaining it. Emitted only when the text CHANGES, so it stays
+// readable rather than becoming per-cycle noise.
+export function buildStatusLine({ site = {}, readiness = {} } = {}) {
+    const where = site.blueprint
+        ? `${site.blueprint} ${site.placed ?? 0}/${site.total ?? 0}`
+            + `${site.lifecycle ? ` (${site.lifecycle})` : ''}`
+        : 'no site yet';
+    const blockers = readiness.buildHouseBlockedBy ?? [];
+    const verdict = readiness.canBuildHouse
+        ? 'ready to build'
+        : `blocked on ${blockers.length ? blockers.join(', ') : 'unknown'}`;
+    return `BUILD_STATUS ${where} — ${verdict}`;
+}
+
 // The volume around an active site whose block changes are worth keeping in an
 // outcome record. Derived from the anchor rather than the compiled layout so the
 // executor can ask for it on every action without a blueprint read; generous
