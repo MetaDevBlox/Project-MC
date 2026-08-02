@@ -13,7 +13,8 @@ import {
     buildSkillContext, edibleCount, CONSTRUCTION_BATCH_BLOCKS, isDroppedItemEntity, isEdibleDropEntity, isEligibleFoodPreyNow,
     woodStarved,
     homeEntranceSecure, inspectHomeMaintenance, isSecureInsideHome,
-    selectProcessableMaterial, hasFurnaceFuel, bedRecipeFor
+    selectProcessableMaterial, hasFurnaceFuel, bedRecipeFor,
+    excludeFrontierCells
 } from './actions.js';
 import { isHostileTime, nearestHostile } from './telemetry.js';
 import { status, pushMonologue } from './status.js';
@@ -56,6 +57,7 @@ import {
     assessLocalDanger, duskWindowStart, safeDaylightNow
 } from './local-danger.js';
 import { foodPolicy } from './food-policy.js';
+import { createProgressMonitor } from './progress-monitor.js';
 import { formatInfrastructurePrompt } from './infrastructure.js';
 import { describeAffordances, formatAffordances, affordanceStateFromBot } from './affordances.js';
 import { validateActionObjective } from './action-compatibility.js';
@@ -927,6 +929,9 @@ export function startPlanner(bot, deps) {
     // Bounds how long an unchanging intent may be re-affirmed without the body moving.
     const refreshBudget = createEquivalentRefreshBudget();
     const immobility = createImmobilityDetector();
+    // Asks the question no single component was asking: is the AGENT getting
+    // anywhere, as opposed to whether each action did what it said it would.
+    const progressMonitor = createProgressMonitor();
     const foodSearch = createFoodSearchNavigator({
         blockedSectors: failedFoodSectors(),
         onReject: rejected => recordFailedFoodSector(rejected),
@@ -1676,6 +1681,27 @@ export function startPlanner(bot, deps) {
                 }
                 if (!outcomeStillCurrent) {
                     console.log(`🦾 ${act} was superseded mid-action — retained measured physical progress only.`);
+                }
+                // Is the AGENT getting anywhere? Every action above can succeed on its
+                // own terms while the body walks a treadmill — live, 186 consecutive
+                // "productive" explores between two cells nine blocks apart.
+                const travel = progressMonitor.record(act, bot.entity?.position);
+                if (travel.oscillating) {
+                    console.log(`OSCILLATION ${JSON.stringify({
+                        action: travel.action,
+                        grossBlocks: Math.round(travel.gross),
+                        netBlocks: Math.round(travel.net),
+                        pinnedTo: travel.pinnedTo
+                    })}`);
+                    // Exclude the cells it has been bouncing between so the next
+                    // frontier search cannot pick them, then force a fresh decision.
+                    excludeFrontierCells(travel.pinnedTo);
+                    progressMonitor.reset();
+                    intent.action = 'idle';
+                    intent.args = {};
+                    intent.sig = null;
+                    intent.version++;
+                    advanceStateRevision('oscillation_broken');
                 }
             } else {
                 console.log(`🦾 ${act} was superseded mid-action — not recording it as an outcome.`);

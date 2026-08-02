@@ -632,6 +632,28 @@ const _navBlacklist = new Map(); // key: "x,y,z" → expiry timestamp
 function blacklistPos(pos) {
     _navBlacklist.set(`${pos.x},${pos.y},${pos.z}`, Date.now() + 120000);
 }
+// Cells the body has been shown to bounce between. findReachableDryFrontier picks
+// the furthest dry cell in range, which on a small patch is the far end — so from
+// each end it selects the other, forever. Excluding them breaks the symmetry.
+const _frontierExclusions = new Map();
+export const FRONTIER_EXCLUSION_MS = 3 * 60 * 1000;
+
+export function excludeFrontierCells(cells = [], ttlMs = FRONTIER_EXCLUSION_MS) {
+    const until = Date.now() + ttlMs;
+    for (const cell of cells) {
+        if (!Number.isFinite(cell?.x) || !Number.isFinite(cell?.z)) continue;
+        _frontierExclusions.set(`${Math.round(cell.x)},${Math.round(cell.z)}`, until);
+    }
+}
+
+export function frontierCellExcluded(x, z, now = Date.now()) {
+    const key = `${Math.round(x)},${Math.round(z)}`;
+    const until = _frontierExclusions.get(key);
+    if (!until) return false;
+    if (until <= now) { _frontierExclusions.delete(key); return false; }
+    return true;
+}
+
 export function isBlacklisted(pos) {
     const key = `${pos.x},${pos.y},${pos.z}`;
     const exp = _navBlacklist.get(key);
@@ -1787,7 +1809,9 @@ export function findReachableDryFrontier(bot, {
     for (let cursor = 0; cursor < queue.length && cursor < maxNodes; cursor++) {
         const cell = queue[cursor];
         const distance = Math.hypot(cell.x - origin.x, cell.z - origin.z);
-        if (distance >= minDistance) candidates.push(cell);
+        if (distance >= minDistance && !frontierCellExcluded(cell.x, cell.z)) {
+            candidates.push(cell);
+        }
         if (distance >= maxDistance) continue;
         for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const key = `${cell.x + dx},${cell.z + dz}`;
