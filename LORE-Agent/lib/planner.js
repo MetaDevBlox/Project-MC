@@ -2227,7 +2227,8 @@ export function startPlanner(bot, deps) {
                         food: bot.food, health: bot.health, edibles: edibleCount(bot)
                     }).eat,
                     // The spine stays pure; the history it needs is handed in.
-                    failureStreaks: outcomeLog.streaks()
+                    failureStreaks: outcomeLog.streaks(),
+                    refusalStreaks: outcomeLog.refusalStreaks()
                 });
                 if (directive && !directive.advisory) {
                     const directiveArgs = directive.args ?? {};

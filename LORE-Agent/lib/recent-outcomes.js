@@ -18,7 +18,11 @@ export function createOutcomeLog({ capacity = OUTCOME_WINDOW } = {}) {
     return {
         record({ action, note = '', productive = false } = {}) {
             if (!action) return;
-            log.unshift({ action, note: String(note).slice(0, NOTE_LIMIT), productive });
+            const text = String(note).slice(0, NOTE_LIMIT);
+            // A precondition refusal is categorically different from a failed
+            // attempt: the action never ran, and repeating it cannot change that.
+            // Forcing is powerless against it — see FORCED_DIRECTIVE_FAILURE_LIMIT.
+            log.unshift({ action, note: text, productive, refused: text.startsWith('could not start') });
             if (log.length > capacity) log = log.slice(0, capacity);
         },
 
@@ -34,6 +38,26 @@ export function createOutcomeLog({ capacity = OUTCOME_WINDOW } = {}) {
                 streak++;
             }
             return streak;
+        },
+
+        // Consecutive refusals — attempts the executor declined before running.
+        consecutiveRefusals(action) {
+            let streak = 0;
+            for (const entry of log) {
+                if (entry.action !== action) continue;
+                if (!entry.refused) break;
+                streak++;
+            }
+            return streak;
+        },
+
+        refusalStreaks() {
+            const snapshot = {};
+            for (const action of new Set(log.map(entry => entry.action))) {
+                const streak = this.consecutiveRefusals(action);
+                if (streak > 0) snapshot[action] = streak;
+            }
+            return snapshot;
         },
 
         // Every current streak at once, for callers that are pure functions and so

@@ -37,16 +37,30 @@ export const HOUSE_BLOCKS = CONSTRUCTION_BATCH_BLOCKS;
 // Purity was the right instinct; the fix is to pass the history in as an input
 // rather than to make the function remember things itself.
 export const DIRECTIVE_FAILURE_LIMIT = 3;
+// Acute safety earns far more patience than ordinary work — but not infinite.
+//
+// Forced directives used to be exempt from exhaustion entirely, and every unbounded
+// loop in the 2026-08-01 audit was a forced one: surface recovery demanding explore,
+// night demanding build_shelter. `force` bypasses the DWELL TIMER; it cannot
+// overcome a precondition the executor refuses on, so forcing such an action simply
+// repeats it at loop speed with no path out.
+export const FORCED_DIRECTIVE_FAILURE_LIMIT = 8;
 
 export function survivalDirective(state) {
     const directive = chooseDirective(state);
     if (!directive) return null;
-    // Acute safety stands regardless of its record. A body outside at night must keep
-    // trying to make cover — standing still among mobs is strictly worse than a
-    // shelter attempt that might fail again.
-    if (directive.force || directive.advisory) return directive;
+    if (directive.advisory) return directive;
     const streak = state.failureStreaks?.[directive.action] ?? 0;
-    if (streak < DIRECTIVE_FAILURE_LIMIT) return directive;
+    // A body outside at night must keep trying to make cover — standing among mobs
+    // is strictly worse than a shelter attempt that might fail again. So forced work
+    // is retried well past the ordinary limit, and only then reconsidered.
+    if (directive.force) {
+        // Retrying a shelter attempt that FAILED is right — conditions change, and
+        // standing among mobs is worse. But an executor that REFUSED to start cannot
+        // be forced past its precondition, so those alone exhaust a forced directive.
+        const refused = state.refusalStreaks?.[directive.action] ?? 0;
+        if (refused < FORCED_DIRECTIVE_FAILURE_LIMIT) return directive;
+    } else if (streak < DIRECTIVE_FAILURE_LIMIT) return directive;
     // Exhausted here. Relocating is the honest response: the evidence is about THIS
     // spot, not about the action being wrong everywhere.
     //
@@ -122,6 +136,8 @@ function chooseDirective({
     // idle deadlock in test/eat-reserve-deadlock.test.mjs.
     canEatNow = true,
     // Consumed by survivalDirective's exhaustion gate above, not by the choice itself.
+    // (refusalStreaks is read there too, straight off `state`, and is deliberately
+    // not destructured here — chooseDirective has no use for it.)
     failureStreaks = {}
 }) {
     // On Normal difficulty starvation has already bottomed out at 1 HP. If the
