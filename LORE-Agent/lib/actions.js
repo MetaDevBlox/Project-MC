@@ -2082,6 +2082,17 @@ async function goToSurface(bot) {
                 endSurfaceRecovery('verified_trail_exit');
                 return true;
             }
+            // A small patch is not a settlement site, but the body IS out of the
+            // hole — which is the whole job of surface recovery. Treating the
+            // site-quality standard as the surfacing test kept a surfaced agent in
+            // recovery forever: it climbed out, was rejected for having fewer than
+            // six connected cells, and the spine demanded the climb again. Live, it
+            // did that indefinitely on permanent day with nothing else wrong.
+            if (isDrySurfacePosition(bot)) {
+                console.log(`⬆️ Out on dry open ground (${stable.reason}) — surfaced, though this patch is too small to work from.`);
+                endSurfaceRecovery('reached_dry_open_ground');
+                return true;
+            }
             console.log(`⬆️ Open sky reached, but this is not a stable surface (${stable.reason}); continuing recovery.`);
         }
         let preferred = null;
@@ -5151,9 +5162,13 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                             reserveAfterEating: edibleCount(bot)
                         });
                     }
-                    return failPrecondition(actionRun, step,
-                        'hunt_food: edible food is already held, but hunger does not currently permit consumption.',
-                        { foodSource: heldFood, foodSecured: false, foodGained: 0, hungerGained: 0 });
+                    // Could not eat it — the reserve is being protected, or hunger is
+                    // already high. That is a reason to go and GET more, not to refuse
+                    // the errand: the readiness gate sent us here precisely because the
+                    // reserve is short. Refusing here simply moved the old idle
+                    // deadlock into hunt_food (live: three refusals, then the spine
+                    // gave up and relocated instead).
+                    console.log('🍖 Held food cannot be eaten right now — hunting for more rather than standing on it.');
                 }
                 // Food already on the ground is safer and faster than attacking
                 // another animal. This closes the live failure where raw rabbit
