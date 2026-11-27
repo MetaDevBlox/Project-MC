@@ -10,6 +10,7 @@ import vec3Pkg from 'vec3';
 import { atomicWriteJSON } from './util.js';
 import { visibleBlockCandidates } from './perception.js';
 import { navigate, NAV_PRIORITY } from './navigation.js';
+import { BASE_DIR } from './runtime-paths.js';
 
 const { goals } = pathfinderPkg;
 const { Vec3 } = vec3Pkg;
@@ -36,7 +37,7 @@ function save() {
     return atomicWriteJSON(infrastructureFile, state).catch(() => {});
 }
 
-export async function initInfrastructure(baseDir = process.cwd()) {
+export async function initInfrastructure(baseDir = BASE_DIR) {
     infrastructureFile = path.join(baseDir, 'memory', '.infrastructure.json');
     state = { assets: [] };
     await fs.mkdir(path.dirname(infrastructureFile), { recursive: true }).catch(() => {});

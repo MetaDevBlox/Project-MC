@@ -10,8 +10,9 @@ import * as llm from './llm.js';
 import {
     transitionControlTransaction, TRANSACTION_MODE
 } from './survival-control.js';
+import { BASE_DIR } from './runtime-paths.js';
 
-let SKILLS_DIR = path.join(process.cwd(), 'skills');
+let SKILLS_DIR = path.join(BASE_DIR, 'skills');
 const SKILL_TIMEOUT = 60000;
 const MAX_DEBUG_ATTEMPTS = 3;
 
@@ -70,7 +71,7 @@ export function releaseBotControl() { validationInFlight = false; }
 
 // baseDir override mirrors initLedger: tests point the registry at a temp dir so
 // probe skills can never leak into the live registry the mind reads.
-export async function initSkills(baseDir = process.cwd()) {
+export async function initSkills(baseDir = BASE_DIR) {
     SKILLS_DIR = path.join(baseDir, 'skills');
     _failStreaks.clear();
     await fs.mkdir(SKILLS_DIR, { recursive: true });
@@ -193,6 +194,12 @@ const BANNED_PATTERNS = [
     [/\brequire\s*\(/, 'require()'],
     [/\bimport\b/, 'import'],             // static, dynamic import(), and import.meta
     [/\bprocess\s*[.[]/, 'process.*'],    // dot or bracket access
+    [/\bglobalThis\b/, 'globalThis'],     // do not reach the host global object
+    [/\bglobal\s*[.[]/, 'global.*'],
+    [/\b(?:Function|eval)\s*(?:\.|\(|\[)/, 'dynamic code evaluation'],
+    [/\b(?:WebAssembly|Reflect|Proxy|Buffer|module)\b/, 'host/runtime escape'],
+    [/\b(?:constructor|prototype)\b/, 'prototype escape'],
+    [/\b(?:fetch|setImmediate|setInterval|setTimeout)\s*\(/, 'host scheduling/network'],
     [/child_process/, 'child_process'],
     [/\bfs\s*[.[]/, 'fs.*'],              // dot or bracket access
     [/\.pathfinder\b/, 'direct pathfinder access'] // navigation executive owns all goals

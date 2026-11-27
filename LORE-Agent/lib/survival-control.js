@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJSON } from './util.js';
+import { BASE_DIR } from './runtime-paths.js';
 
 export const CONTROL_MODE = Object.freeze({
     NORMAL: 'NORMAL',
@@ -25,6 +26,10 @@ export const INTENT_PRIORITY = Object.freeze({
     // hunger, nightfall or a creeper.
     SITE_ESTABLISHMENT: 30,
     COMMITTED_CONSTRUCTION: 35,
+    // A full inventory is a competence floor: it may interrupt ordinary model
+    // work to make room, but it must not tear down a committed construction or
+    // outrank night/emergency survival responses.
+    INVENTORY_SAFETY: 34,
     NIGHT_HOLD: 50,
     SURVIVAL_SPINE: 60,
     FOOD_RECOVERY: 60,
@@ -149,6 +154,7 @@ const TRUSTED_SOURCES = Object.freeze({
         'brainstem:creeper', 'brainstem:hostile', 'reflex:creeper',
         'reflex:damage', 'self-preservation:health'
     ]),
+    INVENTORY: new Set(['inventory_safety']),
     DROWNING: new Set(['brainstem:gasp', 'reflex:gasp']),
     SUFFOCATION: new Set(['brainstem:wall', 'reflex:wall'])
 });
@@ -204,7 +210,7 @@ function persist() {
     return writeChain;
 }
 
-export async function initSurvivalControl(baseDir = process.cwd()) {
+export async function initSurvivalControl(baseDir = BASE_DIR) {
     stateFile = path.join(baseDir, 'memory', '.survival-control.json');
     state = FRESH();
     await fs.mkdir(path.dirname(stateFile), { recursive: true }).catch(() => {});
@@ -283,6 +289,7 @@ export function priorityForController(source = 'model', {
     if (committedConstruction && trusted === 'committed_construction') {
         return INTENT_PRIORITY.COMMITTED_CONSTRUCTION;
     }
+    if (TRUSTED_SOURCES.INVENTORY.has(trusted)) return INTENT_PRIORITY.INVENTORY_SAFETY;
     if (trusted === 'site_establishment') return INTENT_PRIORITY.SITE_ESTABLISHMENT;
     return INTENT_PRIORITY.MODEL;
 }

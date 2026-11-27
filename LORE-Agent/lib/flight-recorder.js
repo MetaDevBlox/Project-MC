@@ -16,15 +16,16 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { DATA_DIR, BASE_DIR } from './runtime-paths.js';
 
-let memoryDir = path.join(process.cwd(), 'memory');
+let memoryDir = DATA_DIR;
 let nextId = 1;
 let pending = new Map(); // id -> record
 let lastSystem = null;   // { id, text } for systemRef dedupe
 
 export const PENDING_CAP = 8;
 
-export async function initFlightRecorder(baseDir = process.cwd()) {
+export async function initFlightRecorder(baseDir = BASE_DIR) {
     memoryDir = path.join(baseDir, 'memory');
     // Session-unique ids: day files accumulate across restarts, and a systemRef
     // from one session must never resolve against an id from an earlier one.

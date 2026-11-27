@@ -26,6 +26,10 @@ import { survivalActionAllowed, survivalReadiness } from './survival-control.js'
 const NEEDS_SURFACE = 'the surface — you are underground, so go up first';
 
 const DEPENDENCIES = {
+    // craft_tools is syntactically available at every stage, but an empty bag
+    // cannot make a recipe. Treating it as ready caused repeated zero-work
+    // selections when the body held no logs, planks, cobblestone, or iron.
+    craft_tools: state => missing([[state.craftable, 'logs, planks, cobblestone, or iron for a recipe']]),
     smelt_iron: state => missing([
         [(state.rawIron ?? 0) > 0, `raw iron (have ${state.rawIron ?? 0})`],
         [(state.fuel ?? 0) > 0, `fuel (have ${state.fuel ?? 0})`],
@@ -134,8 +138,20 @@ export function affordanceStateFromBot(bot, context = {}) {
     const items = bot?.inventory?.items?.() ?? [];
     const count = name => items.filter(i => i.name === name).reduce((n, i) => n + i.count, 0);
     const has = pred => items.some(pred);
+    const logs = items.filter(i => i.name.endsWith('_log')).reduce((n, i) => n + i.count, 0);
+    const planks = items.filter(i => i.name.endsWith('_planks')).reduce((n, i) => n + i.count, 0);
+    const sticks = count('stick');
+    const cobblestone = count('cobblestone') + count('cobbled_deepslate');
+    const ironIngots = count('iron_ingot');
+    const craftable = logs > 0 || planks >= 2 || cobblestone >= 2 || ironIngots >= 1;
     const blockNearby = matching => !!bot?.findBlock?.({ matching, maxDistance: 6 });
     const state = {
+        craftable,
+        logs,
+        planks,
+        sticks,
+        cobblestone,
+        ironIngots,
         rawIron: count('raw_iron'),
         torchesHeld: count('torch'),
         fuel: items.reduce((n, i) => n + (

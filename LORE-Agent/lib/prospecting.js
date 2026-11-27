@@ -5,6 +5,7 @@ import {
 } from './actions.js';
 import { nearestHostile } from './telemetry.js';
 import { getHome } from './stats.js';
+import { getSurfaceRecovery } from './survival-control.js';
 
 // Opportunistic ore prospecting: the value judgement, and the ore vocabulary itself.
 //
@@ -151,6 +152,13 @@ export async function harvestPassingOre(bot, {
         if (isProtectedShelter(bot) && isSealedIn(bot)) return { mined };
         if ((bot.health ?? 20) < PROSPECT_MIN_HEALTH) return { mined };
         if (nearestHostile(bot, PROSPECT_HOSTILE_RANGE)) return { mined };
+        // A climb out of the ground must not be spent going back down for ore. Live,
+        // buried 11 blocks under a mountain, the console alternated "climbed 1
+        // deliberate steps" with "Passing coal_ore 3 blocks away — taking it" for 40
+        // consecutive failed escapes and zero net movement. Deliberately keyed to an
+        // ACTIVE recovery episode rather than to being underground: prospecting inside
+        // a mining tunnel is exactly what this module is for.
+        if (getSurfaceRecovery()) return { mined };
 
         const protectedArea = await activeConstructionArea();
         const home = getHome();

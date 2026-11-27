@@ -4,6 +4,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJSON } from './util.js';
+import { BASE_DIR } from './runtime-paths.js';
 
 // Resolved at init, not at import. As a module constant this always pointed at the
 // live agent's memory, so any test calling setHome wrote into the running agent's
@@ -40,13 +41,35 @@ async function save() {
     await atomicWriteJSON(statsFile, stats);
 }
 
-export async function initStats(bot, baseDir = process.cwd()) {
+export async function initStats(bot, baseDir = BASE_DIR) {
     statsFile = path.join(baseDir, 'memory', '.stats.json');
     stats = { ...FRESH_STATS };
     await fs.mkdir(path.dirname(statsFile), { recursive: true }).catch(() => {});
     try {
         stats = { ...FRESH_STATS, ...JSON.parse(await fs.readFile(statsFile, 'utf-8')) };
     } catch { /* first run */ }
+    // Older runs could persist [] from an exterior shell inspection. That value is
+    // only trustworthy after the body has recorded a physical cabin entry; otherwise
+    // it silently suppresses the one daylight return that can verify fixtures.
+    if (stats.home && Array.isArray(stats.homeOutstanding)
+        && stats.homeOutstanding.length === 0) {
+        let entered = false;
+        try {
+            const milestones = JSON.parse(await fs.readFile(
+                path.join(baseDir, 'memory', '.survival-milestones.json'), 'utf8'
+            ));
+            entered = !!milestones?.milestones?.cabin_entered_at_night
+                || (milestones?.events ?? []).some(event => event?.name === 'cabin_entered_at_night');
+        } catch { /* absent milestone file means the home is still unverified */ }
+        if (!entered) {
+            stats.homeOutstanding = null;
+            await save().catch(() => {});
+            console.log('STATS_MIGRATION homeOutstanding=[] -> null (no physical cabin-entry milestone)');
+        }
+    }
+    console.log(`STATS_INIT homeOutstanding=${stats.homeOutstanding == null
+        ? 'null'
+        : JSON.stringify(stats.homeOutstanding)}`);
     bot.once('spawn', async () => {
         if (stats.firstSeenDay === null) {
             stats.firstSeenDay = currentDay(bot);
@@ -170,6 +193,29 @@ export async function setHomeSecured(secured) {
 
 export function getHomeSecured() {
     return !!stats.homeSecured;
+}
+
+// What the home still owes, remembered for the same reason the door is: fixtures can
+// only be observed within about 20 blocks, so a body 300 blocks away had no way to
+// know its house was unfinished. Live, the agent mined contentedly for hours carrying
+// 16 torches and 2 doors while its own cabin sat with no chest and no light — not
+// ignoring the job, simply unable to see there was one. BUILD_STATUS even read "no
+// site yet — ready to build", because the build itself was complete.
+export async function setHomeOutstanding(fixtures = []) {
+    const next = [...new Set(fixtures.filter(Boolean))];
+    const before = stats.homeOutstanding == null ? null : JSON.stringify(stats.homeOutstanding);
+    stats.homeOutstanding = next;
+    if (before !== JSON.stringify(next)) {
+        console.log(`HOME_OUTSTANDING_SET ${JSON.stringify(next)}`);
+    }
+    await save().catch(() => {});
+}
+
+// null means NEVER OBSERVED, which is not the same as nothing owed. Reporting an
+// unchecked house as "finished" would be a confabulation of exactly the kind this
+// agent's memory is built to avoid — and it would remove the only reason to go look.
+export function getHomeOutstanding() {
+    return stats.homeOutstanding ?? null;
 }
 
 // A temporary bunker is survival infrastructure, not a permanent settlement.

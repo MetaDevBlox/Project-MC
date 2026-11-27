@@ -16,6 +16,7 @@ import * as llm from './llm.js';
 import { atomicWriteJSON } from './util.js';
 import { bestAvailableMaterial, furthestMaterial, isProvisionalMaterial } from './materials.js';
 import { bestSiteCandidate } from './site-prep.js';
+import { DATA_DIR, BASE_DIR } from './runtime-paths.js';
 
 export const SHAPES = ['hollow_box', 'hollow_cylinder', 'solid_platform'];
 export const CAPS = { radius: [2, 8], width: [3, 13], depth: [3, 13], height: [1, 10], maxBlocks: 600 };
@@ -343,7 +344,7 @@ export const BUILTIN_BLUEPRINTS = {
     }
 };
 
-let memoryDir = path.join(process.cwd(), 'memory');
+let memoryDir = DATA_DIR;
 const blueprintsDir = () => path.join(memoryDir, 'blueprints');
 const siteFile = () => path.join(memoryDir, '.buildsite.json');
 
@@ -354,7 +355,7 @@ const EMPTY_SITE = {
 };
 let site = { ...EMPTY_SITE };
 
-export async function initArchitecture(baseDir = process.cwd()) {
+export async function initArchitecture(baseDir = BASE_DIR) {
     memoryDir = path.join(baseDir, 'memory');
     site = { ...EMPTY_SITE, completions: [], abandoned: [] };
     await fs.mkdir(blueprintsDir(), { recursive: true }).catch(() => {});
@@ -425,6 +426,37 @@ export function buildStatusLine({ site = {}, readiness = {} } = {}) {
         ? 'ready to build'
         : `blocked on ${blockers.length ? blockers.join(', ') : 'unknown'}`;
     return `BUILD_STATUS ${where} — ${verdict}`;
+}
+
+// Inside this many blocks the home is close enough that distance is not the point.
+export const HOME_NEARBY_RADIUS = 24;
+
+// What the home still owes, legible from anywhere. Fixtures can only be OBSERVED
+// within ~20 blocks, so a body far away had no way to know its house was unfinished:
+// live, the agent mined for hours 300 blocks out, carrying 16 torches and 2 doors,
+// while its own cabin had no chest and no light. BUILD_STATUS said "no site yet",
+// because the build really was done — only the furnishing was not.
+//
+// This states facts and distance. Whether to walk back, and when, is the agent's call.
+export function homeStatusLine({ home = null, outstanding = null, position = null } = {}) {
+    if (!home) return null;
+    const at = `HOME ${home.x},${home.y},${home.z}`;
+    const distance = position
+        ? Math.round(Math.hypot(home.x - position.x, home.z - position.z))
+        : null;
+    const far = distance !== null && distance > HOME_NEARBY_RADIUS
+        ? ` — ${distance} blocks away`
+        : '';
+    // Never observed is not the same as nothing owed. Fixtures can only be seen from
+    // close by, so an all-clear that was never checked would both be a fabrication and
+    // remove the one reason to go and look.
+    if (outstanding === null || outstanding === undefined) {
+        return `${at}${far} — fixtures unverified since it was built; check when next nearby`;
+    }
+    const owed = outstanding.filter(Boolean);
+    return owed.length
+        ? `${at}${far} — still needs ${owed.join(', ')}`
+        : `${at}${far} — finished`;
 }
 
 // The volume around an active site whose block changes are worth keeping in an

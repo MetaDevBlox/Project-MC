@@ -41,10 +41,54 @@ test('unstick requires failed commanded movement and excludes legitimate pauses'
         assert.equal(report.declaredStuck, false, activity);
         assert.equal(report.reason, `activity_${activity}`);
     }
+    // A foreign owner is still protected at ordinary command counts — it is simply
+    // no longer INVISIBLE. See the pinned-under-sub-navigation tests below.
     assert.equal(evaluateUnstickEvidence({
         ...base, navigation: nav({ owner: 'body:flee' })
-    }).reason, 'different_navigation_owner');
+    }).declaredStuck, false);
     assert.equal(evaluateUnstickEvidence(base).declaredStuck, true);
+});
+
+// THE INVISIBLE PIN. Live, with the body walking to a furnace:
+//
+//   navigationOwner "infrastructure:furnace"  destination (30,76,2)
+//   movementCommands 38 -> 88 -> ... -> 884   positionDelta 0   declaredStuck false
+//
+// 884 movement commands and not one block of travel, and the reflex never looked,
+// because it bailed out whenever navigation was owned by anything other than the
+// current action. Sub-navigation — walking to a workstation, goto-block while
+// digging — is exactly when the body is MOST likely to be pinned, and it was the one
+// case the detector refused to examine. This is the small-area pacing.
+test('a body pinned under a sub-navigation is eventually declared stuck', () => {
+    const report = evaluateUnstickEvidence({
+        action: 'build_house',
+        navigation: nav({
+            owner: 'infrastructure:furnace',
+            destination: { x: 30, y: 76, z: 2 },
+            movementCommands: 884
+        }),
+        positionDelta: 0, now: 10_000,
+        activity: { position: { x: 0, y: 76, z: 16 } }
+    });
+    assert.equal(report.declaredStuck, true,
+        '884 commanded moves and zero displacement is stuck no matter who is steering');
+});
+
+// The old guard existed for a reason: the body loop must not fight a sub-navigation
+// that is merely taking its time. Foreign owners get a far longer rope, not none.
+test('a sub-navigation still doing ordinary work is left alone', () => {
+    const report = evaluateUnstickEvidence({
+        action: 'build_house',
+        navigation: nav({
+            owner: 'infrastructure:furnace',
+            destination: { x: 30, y: 76, z: 2 },
+            movementCommands: STUCK_MIN_MOVEMENT_COMMANDS + 1
+        }),
+        positionDelta: 0, now: 10_000,
+        activity: { position: { x: 0, y: 76, z: 16 } }
+    });
+    assert.equal(report.declaredStuck, false);
+    assert.equal(report.reason, 'movement_commands_below_threshold');
 });
 
 test('flee is not interrupted during calculation or post-recalculation grace', () => {

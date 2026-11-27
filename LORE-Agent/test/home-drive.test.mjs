@@ -55,3 +55,112 @@ test('a provisional home is never forced into an upgrade by the spine', async ()
     assert.doesNotMatch(drives, /action: 'upgrade_home'/,
         'the spine must not be able to issue this action at all');
 });
+
+test('an unverified permanent home forces one daylight return from far away', () => {
+    const directive = survivalDirective({
+        hasHome: true,
+        homeSecure: true,
+        homeDistance: 301,
+        homeVerificationNeeded: true,
+        night: false,
+        underground: false,
+        food: 20,
+        hasEdible: true
+    });
+    assert.equal(directive.action, 'return_home');
+    assert.equal(directive.force, true);
+    assert.match(directive.reason, /physically rechecked|verify/i);
+});
+
+test('home verification outranks an ordinary critical tool errand once on the surface', () => {
+    const directive = survivalDirective({
+        hasHome: true,
+        homeSecure: true,
+        homeVerificationNeeded: true,
+        homeDistance: 300,
+        underground: false,
+        toolCritical: true,
+        health: 20,
+        food: 20,
+        hasEdible: true
+    });
+    assert.equal(directive.action, 'return_home');
+});
+
+test('an unverified home is still mandatory when nearby but outside the room', () => {
+    const directive = survivalDirective({
+        hasHome: true,
+        homeSecure: true,
+        homeVerificationNeeded: true,
+        homeDistance: 14,
+        underground: false,
+        food: 20,
+        hasEdible: true
+    });
+    assert.equal(directive.action, 'return_home');
+});
+
+test('a nearby permanent home can release a stale underground classification', () => {
+    const directive = survivalDirective({
+        hasHome: true,
+        homeSecure: true,
+        homeVerificationNeeded: true,
+        homeDistance: 2,
+        insideHome: false,
+        underground: true,
+        night: false,
+        food: 20,
+        hasEdible: true
+    });
+    assert.equal(directive.action, 'return_home');
+    assert.equal(directive.force, true);
+});
+
+test('a nearby temporary bunker does not satisfy the permanent-home return proof', () => {
+    const directive = survivalDirective({
+        hasHome: true,
+        homeSecure: true,
+        homeVerificationNeeded: true,
+        homeDistance: 3.5,
+        insideHome: false,
+        underground: false,
+        food: 20,
+        hasEdible: true
+    });
+    assert.equal(directive.action, 'return_home');
+    assert.equal(directive.force, true);
+});
+
+test('standing inside an unverified home triggers the evidence-closing return pass', () => {
+    const directive = survivalDirective({
+        hasHome: true,
+        homeSecure: true,
+        homeVerificationNeeded: true,
+        insideHome: true,
+        homeDistance: 0.5,
+        night: false,
+        underground: false,
+        food: 20,
+        hasEdible: true
+    });
+    assert.equal(directive.action, 'return_home');
+    assert.equal(directive.force, true);
+    assert.match(directive.reason, /inside|fixture|evidence/i);
+});
+
+test('physical room presence triggers verification even while the door is still open', () => {
+    const directive = survivalDirective({
+        hasHome: true,
+        homeSecure: true,
+        homeVerificationNeeded: true,
+        insideHome: false,
+        homeInteriorPresent: true,
+        homeDistance: 1,
+        night: false,
+        underground: false,
+        food: 20,
+        hasEdible: true
+    });
+    assert.equal(directive.action, 'return_home');
+    assert.equal(directive.force, true);
+});

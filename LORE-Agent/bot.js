@@ -2,6 +2,10 @@
 // Wires the Controller (mineflayer body), the Experience Vault (episodic memory),
 // and the Skill Registry (procedural memory) into one autonomous agent.
 
+// FIRST: mirrors every console line into logs/agent.log so a run can be read back
+// after the fact instead of being copied out of a terminal by hand.
+import './lib/console-log.js';
+
 import mineflayer from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 const { pathfinder, Movements } = pathfinderPkg;
@@ -42,6 +46,7 @@ import {
     initSurvivalControl, advanceStateRevision, endSurfaceRecovery
 } from './lib/survival-control.js';
 import path from 'node:path';
+import { DATA_DIR } from './lib/runtime-paths.js';
 import fs from 'node:fs/promises';
 
 // First statement in the body: an overnight run must survive a stray rejection
@@ -214,7 +219,7 @@ const SPAWN_STAMP_DELAY_MS = 4000; // inventory/position keep streaming in for a
 const SPAWN_STAMP_RETRIES = 5;
 
 bot.once('spawn', async () => {
-    const memDir = path.join(process.cwd(), 'memory');
+    const memDir = DATA_DIR;
     try {
         const prior = await readLatestMatrix(memDir);
         if (prior?.active_objective) {

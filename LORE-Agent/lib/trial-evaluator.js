@@ -23,6 +23,23 @@ function breakthrough(files, slug) {
     return files.some(name => name.startsWith('breakthrough_') && name.endsWith(`_${slug}.md`));
 }
 
+function completedBuildsite(buildsite) {
+    return (buildsite?.completions ?? []).some(completion =>
+        completion?.lifecycle === 'complete'
+        && Number(completion.placed) > 0
+        && Number(completion.placed) >= Number(completion.total));
+}
+
+function hasHomeProof({ stats, memoryFiles, buildsite }) {
+    if (!stats?.home) return false;
+    // Keep the original breakthrough slug for old runs, but accept the structured
+    // physical completion record written by the current construction executor.
+    return breakthrough(memoryFiles, 'first-house')
+        || breakthrough(memoryFiles, 'first-verified-shelter-lifetime')
+        || breakthrough(memoryFiles, 'first-verified-shelter-world')
+        || completedBuildsite(buildsite);
+}
+
 function hasBasicTool(inventory, files) {
     if (Object.entries(inventory).some(([name, count]) => count > 0
         && /_(?:pickaxe|axe|sword|shovel)$/.test(name))) return true;
@@ -39,7 +56,7 @@ function decisionReliability(decisions) {
     };
 }
 
-export function evaluateFirstNightTrial({ difficulty, matrix, stats, memoryFiles, decisions = [] }) {
+export function evaluateFirstNightTrial({ difficulty, matrix, stats, memoryFiles, buildsite = null, decisions = [] }) {
     const validMatrix = validateMatrix(matrix);
     const inventory = validMatrix?.actual_inventory ?? {};
     const foodReserve = Object.entries(inventory)
@@ -59,7 +76,7 @@ export function evaluateFirstNightTrial({ difficulty, matrix, stats, memoryFiles
             value: { day: validMatrix?.day ?? null, deaths }, requirement: 'reach day 1 with zero deaths'
         },
         verifiedHome: {
-            pass: !!stats?.home && breakthrough(memoryFiles, 'first-house'),
+            pass: hasHomeProof({ stats, memoryFiles, buildsite }),
             value: stats?.home ?? null, requirement: 'physical HOME verifier and persisted home location'
         },
         basicTools: {
@@ -108,6 +125,7 @@ export async function evaluateCurrentTrial(agentDir, serverDir) {
         difficulty: property(serverProperties, 'difficulty', 'unknown'),
         matrix: await readJson(path.join(memoryDir, '.telemetry-matrix.json'), null),
         stats: await readJson(path.join(memoryDir, '.stats.json'), {}),
+        buildsite: await readJson(path.join(memoryDir, '.buildsite.json'), null),
         memoryFiles,
         decisions: await readDecisions(memoryDir, memoryFiles)
     });

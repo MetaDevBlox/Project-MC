@@ -11,8 +11,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJSON } from './util.js';
 import { canSeeBlock } from './perception.js';
+import { BASE_DIR, DATA_DIR } from './runtime-paths.js';
 
-let placesFile = path.join(process.cwd(), 'memory', '.places.json');
+let placesFile = path.join(DATA_DIR, '.places.json');
 let state = { nextId: 1, places: [] };
 
 // dedupe: a same-type place closer than this to an existing one IS that one.
@@ -31,7 +32,7 @@ export const TYPE_SPECS = {
     player_home: { label: 'player-offered home', dedupe: 24, cap: 8, hazard: false }
 };
 
-export async function initPlaces(baseDir = process.cwd()) {
+export async function initPlaces(baseDir = BASE_DIR) {
     placesFile = path.join(baseDir, 'memory', '.places.json');
     state = { nextId: 1, places: [] };
     // Self-sufficient like initSkills: a missing memory dir must not silently

@@ -10,7 +10,10 @@ import {
 } from './actions.js';
 import { buildableStock } from './materials.js';
 import { getHome } from './stats.js';
-import { readinessDependencyAction, SURVIVAL_THRESHOLDS } from './survival-control.js';
+import {
+    readinessDependencyAction, SURVIVAL_THRESHOLDS, currentStateRevision
+} from './survival-control.js';
+import { inventoryFull } from './inventory-policy.js';
 
 const TICK_MS = 10000;
 // Minimum stock for one persistent construction pass. This is not the cost of a
@@ -97,6 +100,7 @@ function chooseDirective({
     night = false,
     sheltered = false,
     insideHome = false,
+    homeInteriorPresent = false,
     hasBed = true,
     bedReady = false,
     canCraftBed = false,
@@ -122,6 +126,10 @@ function chooseDirective({
     // in, which would have silently reversed the design.
     homeDistance = null,
     homeSecure = false,
+    // A persisted home is not proof that its fixtures were ever inspected. Once
+    // the body is safely in daylight and far away, one deterministic return is
+    // required to turn that unknown into physical evidence.
+    homeVerificationNeeded = false,
     canSecureHome = false,
     homeMaintenanceNeeded = false,
     recentRespawn = false,
@@ -418,6 +426,35 @@ function chooseDirective({
     if (!night && !duskSoon && recentDeath) {
         return { action: 'recover_items', reason: 'daylight corpse run — recovering the items from my recent death' };
     }
+    // Once surface recovery has released the body, a permanent home that has never
+    // been physically rechecked outranks ordinary tool errands. This remains true
+    // when the body is already nearby: being beside the wall (or inside a different
+    // temporary bunker) is not proof, and letting the model choose upgrade/gather
+    // work there erased the only return attempt indefinitely. If another action has
+    // already carried the body through the doorway, issue one return_home pass too:
+    // the executor closes the door, inspects fixtures, and records the physical
+    // cabin-entry milestone. Without this sibling branch, an accidental but valid
+    // entry could leave the persisted verification state unknown forever.
+    if (hasHome && homeVerificationNeeded && (insideHome || homeInteriorPresent)) {
+        return {
+            action: 'return_home',
+            reason: 'already standing inside the unverified permanent home - closing the door and recording physical fixture evidence',
+            force: true
+        };
+    }
+    if (hasHome && homeVerificationNeeded
+        && Number.isFinite(homeDistance) && !insideHome
+        // Surface-recovery classification can remain true under a completed
+        // roof/raised apron even after the body is already beside the doorway.
+        // A nearby permanent home is the safe, bounded way out of that state;
+        // do not let the classification suppress the only verification pass.
+        && (!underground || homeDistance <= 8)) {
+        return {
+            action: 'return_home',
+            reason: 'the permanent home has never been physically rechecked - returning in daylight to verify its shell and fixtures',
+            force: true
+        };
+    }
     // A tool about to break underground is a closing window, exactly like nightfall.
     // The live strand: the agent mined until its only pickaxe snapped at Y=37, and was
     // then unable to mine, unable to craft a replacement (wood is on the SURFACE), and
@@ -665,11 +702,25 @@ export function startDrives(bot, mind) {
         if (!bot.entity) return;
         cached = computeNeeds(bot);
         // Safe auto-act: close a craftable gap without bothering the mind.
-        if (!cached.closable) return;
         if (nearestHostile(bot, 16)) return;
         if (bot.health < 14) return;
         if (!INTERRUPTIBLE.has(mind.getIntent())) return;
         if (Date.now() - lastAutoAct < AUTO_ACT_COOLDOWN_MS) return;
+        // A full bag halts mining, foraging, hunting and prospecting simultaneously
+        // while every one of them still reports success — the agent ran all 36 slots
+        // full and kept "gathering" nothing. Making room is a floor, not a preference:
+        // WHICH things to keep or bank stays the agent's call, being able to pick
+        // anything up at all does not.
+        if (inventoryFull(bot.inventory.items())) {
+            lastAutoAct = Date.now();
+            console.log('🎒 Drive: the bag is full — nothing can be picked up until room is made.');
+            mind.setIntent('deposit_items', {}, null, {
+                source: 'inventory_safety',
+                stateRevision: currentStateRevision()
+            });
+            return;
+        }
+        if (!cached.closable) return;
         lastAutoAct = Date.now();
         console.log('🛡️ Drive: a readiness gap is closable right now — crafting.');
         mind.setIntent('craft_tools', {}, null);

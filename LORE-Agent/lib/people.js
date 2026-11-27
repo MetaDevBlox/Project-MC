@@ -11,11 +11,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJSON } from './util.js';
 import { trustOf, trustLabel, toneFor, BETRAYAL_TYPES } from './trust.js';
+import { BASE_DIR, DATA_DIR } from './runtime-paths.js';
 
-let peopleFile = path.join(process.cwd(), 'memory', '.people.json');
+let peopleFile = path.join(DATA_DIR, '.people.json');
 let state = { people: {} };
 
-export async function initPeople(baseDir = process.cwd()) {
+export async function initPeople(baseDir = BASE_DIR) {
     peopleFile = path.join(baseDir, 'memory', '.people.json');
     state = { people: {} };
     await fs.mkdir(path.dirname(peopleFile), { recursive: true }).catch(() => {});

@@ -78,6 +78,32 @@ export function estimateLocalSurfaceY(bot, origin = bot.entity.position.floored(
     return median(surfaces);
 }
 
+// A body can climb about this much unaided.
+const STEP_UP_REACH = 2;
+
+// Is there an adjacent cell the body can simply STEP UP onto? That is what separates
+// a hillside from a hole, and height relative to the neighbours cannot: on a slope
+// every neighbour is higher by definition. Live, a body on an open mountainside at
+// y=110 below a ~119 peak was classified OPEN_SHAFT purely because the median
+// neighbouring surface sat eight blocks above it, so surface recovery chased a target
+// reachable only by scaling a cliff — 68 of 71 actions failing on walkable ground.
+//
+// Deliberately requires a step UP, not merely somewhere to stand. The floor of a 3x3
+// pit offers plenty of adjacent footing and is still a pit; only a rising step is
+// evidence of a way out.
+export function hasAdjacentStepUp(bot, origin, reach = STEP_UP_REACH) {
+    for (const [ux, uz] of SURFACE_DIRECTIONS) {
+        for (let dy = reach; dy >= 1; dy--) {
+            const feet = origin.offset(ux, dy, uz);
+            if (!solidTerrain(bot.blockAt(feet.offset(0, -1, 0)))) continue;
+            if (!emptyCell(bot.blockAt(feet))) continue;
+            if (!emptyCell(bot.blockAt(feet.offset(0, 1, 0)))) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 export function classifyPosition(bot, origin = bot.entity.position.floored()) {
     const body = bot.blockAt(origin);
     const head = bot.blockAt(origin.offset(0, 1, 0));
@@ -87,7 +113,9 @@ export function classifyPosition(bot, origin = bot.entity.position.floored()) {
 
     const localSurfaceY = estimateLocalSurfaceY(bot, origin);
     const depth = Number.isFinite(localSurfaceY) ? localSurfaceY - origin.y : 0;
-    if (depth >= 4) return POSITION_KIND.OPEN_SHAFT;
+    // Being lower than the surrounding terrain only means "shaft" when there is no
+    // way to walk out of it. On a slope every neighbour is higher by definition.
+    if (depth >= 4 && !hasAdjacentStepUp(bot, origin)) return POSITION_KIND.OPEN_SHAFT;
     if (depth >= 2 && (!solidTerrain(floor) || !emptyCell(body) || !emptyCell(head))) return POSITION_KIND.PIT;
     if (solidTerrain(floor) && emptyCell(body) && emptyCell(head)) return POSITION_KIND.SURFACE;
     return POSITION_KIND.UNSAFE;

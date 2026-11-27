@@ -27,7 +27,14 @@ async function inIsolatedVault(body) {
         ${body}
     `);
     try {
-        const { stdout } = await run(process.execPath, [probe], { cwd: dir, timeout: 20000 });
+        const { stdout } = await run(process.execPath, [probe], {
+            cwd: dir, timeout: 20000,
+            env: {
+                ...process.env,
+                LORE_DATA_DIR: path.join(dir, 'memory'),
+                LORE_LOG_DIR: path.join(dir, 'logs')
+            }
+        });
         return JSON.parse(stdout.trim().split('\n').pop());
     } finally {
         await fs.rm(dir, { recursive: true, force: true });

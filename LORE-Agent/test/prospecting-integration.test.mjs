@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import vec3Pkg from 'vec3';
 const { Vec3 } = vec3Pkg;
 
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
 import { harvestPassingOre } from '../lib/prospecting.js';
+import {
+    initSurvivalControl, beginSurfaceRecovery, endSurfaceRecovery
+} from '../lib/survival-control.js';
 
 // THE SCREENSHOT CASE: the agent tunnelled straight past an exposed lapis vein.
 function tunnelBot({ items = [], ore = 'lapis_ore', oreAt = [2, 64, 0], canHarvest = true } = {}) {
@@ -75,6 +82,44 @@ function tunnelBot({ items = [], ore = 'lapis_ore', oreAt = [2, 64, 0], canHarve
     };
     return bot;
 }
+
+// THE ESCAPE THAT NEVER FINISHED. Live, buried 11 blocks under a mountain at y=96
+// with the local surface at 107, the console repeated this exact pair forever:
+//
+//   ⬆️ Surface staircase: climbed 1 deliberate steps.
+//   ⛏️ Passing coal_ore 3 blocks away — taking it.
+//
+// Every step gained toward open sky was immediately spent going back down for the
+// same ore. 40 consecutive failed escapes, zero net movement, +3 coal.
+//
+// Prospecting stood down for hostiles, low health and sealed cover, but not for an
+// escape in progress. The distinction that matters is NOT "am I underground" —
+// prospecting inside a mining tunnel is the whole point of this module — it is
+// whether the body has actively committed to climbing out.
+test('an escape in progress is not spent going back down for ore', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lore-prospect-'));
+    await initSurvivalControl(dir);
+    const bot = tunnelBot({ items: [{ name: 'stone_pickaxe', count: 1, type: 5 }] });
+    try {
+        beginSurfaceRecovery({ x: 0, y: 64, z: 0 }, 'buried');
+        const result = await harvestPassingOre(bot, { unmetNeeds: [] });
+        assert.deepEqual(result.mined, [],
+            'one staircase step forward and one ore detour back is not progress');
+        assert.deepEqual(bot.mined, []);
+    } finally {
+        endSurfaceRecovery('test_cleanup');
+    }
+});
+
+test('with no escape underway an ordinary tunnel still prospects', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lore-prospect-'));
+    await initSurvivalControl(dir);
+    endSurfaceRecovery('test_setup');
+    const bot = tunnelBot({ items: [{ name: 'stone_pickaxe', count: 1, type: 5 }] });
+    const result = await harvestPassingOre(bot, { unmetNeeds: [] });
+    assert.deepEqual(result.mined, ['lapis_ore'],
+        'being underground is not the trigger — mining tunnels are where this belongs');
+});
 
 test('an adequate pickaxe passing exposed lapis mines it', async () => {
     const bot = tunnelBot({ items: [{ name: 'stone_pickaxe', count: 1, type: 5 }] });

@@ -27,14 +27,20 @@ LORE-Agent/skills/
 
 # --- Logs and generated artifacts ---
 *.log
+# The console mirror and its rotations (agent.log.1, .2) — the .1 suffix means the
+# *.log rule above does not cover them.
+LORE-Agent/logs/
 LORE-Agent/training-export/
 .superpowers/sdd/snap/
 
 # --- Python side (Agent-Brain) ---
 __pycache__/
 *.pyc
+.venv/
+venv/
 Agent-Brain/data/
 Agent-Brain/NewBrain/
+Agent-Brain/runs/
 *.gguf
 *.safetensors
 *.bin
@@ -51,4 +57,8 @@ Thumbs.db
 desktop.ini
 .DS_Store
 *.swp
+.vscode/
+.idea/
+dist/
+build/
 agent.log

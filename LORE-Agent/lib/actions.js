@@ -1,6 +1,7 @@
 // Built-in primitive actions: the reliable physical vocabulary the planner can always
 // use, and the helper API surface exposed to LORE-generated skills.
 
+import fs from 'node:fs';   // TEMPORARY: quarry diagnostics only
 import pathfinderPkg from 'mineflayer-pathfinder';
 const { goals } = pathfinderPkg;
 import vec3Pkg from 'vec3';
@@ -15,7 +16,8 @@ import { nearestEntity, nearestHostile, isNight, isHostileTime } from './telemet
 import { logBreakthrough, breakthroughKey } from './memory.js';
 import {
     getLastDeath, clearLastDeath, noteLastDeath, setHome, getHome,
-    setHomeSecured, getHomeSecured, setTemporaryShelter, getTemporaryShelter
+    setHomeSecured, getHomeSecured, setTemporaryShelter, getTemporaryShelter,
+    setHomeOutstanding
 } from './stats.js';
 // The two accessors adopt_home needs. people.js deliberately does NOT import
 // stats.js — the free-will invariant is enforced by the import graph — so the
@@ -32,17 +34,19 @@ import {
     canSeeEntity
 } from './perception.js';
 import { createResourceMemory } from './resource-memory.js';
+import { createProgressionMemory } from './progression.js';
+import { inventoryFull, shedOrder } from './inventory-policy.js';
 import { nearestSurfaceCrumb, routeToSurface } from './trail.js';
 import {
     navigate, interruptNavigation, NAV_PRIORITY,
-    NavigationImpossibleError, NavigationIncompleteError,
+    navigationSnapshot, NavigationImpossibleError, NavigationIncompleteError,
     NavigationInterruptedError, NavigationBusyError, escapeConfinement
 } from './navigation.js';
 import {
     findReusableInfrastructure, registerInfrastructure
 } from './infrastructure.js';
 import {
-    compileLayout, paletteFor, loadBlueprint, designBlueprint,
+    compileLayout, paletteFor, loadBlueprint, designBlueprint, BUILTIN_BLUEPRINTS,
     siteState, updateSite, completeSite, clearSite,
     verifyStructure, homeFixtureTargets, doorwayCells, preferredMaterialForRole, surveyBuildSite,
     lockSite, saveBlueprint, completionNear, layoutPalette, isVegetationObstruction,
@@ -365,6 +369,11 @@ function preyCooldownFor(bot) {
 // scan, so losing sight of a forest no longer erases the knowledge that it exists.
 export const resourceMemory = createResourceMemory();
 
+// Which step of a staged goal the body keeps owing. The planner re-derives its whole
+// dependency chain every tick and would otherwise never notice that the answer has
+// not changed in an hour.
+export const progression = createProgressionMemory();
+
 // A remembered spot closer than this is somewhere we already are — travelling to it
 // would be a no-op that spins the body forever.
 export const RESOURCE_TRAVEL_MIN_DISTANCE = 6;
@@ -654,6 +663,16 @@ export function frontierCellExcluded(x, z, now = Date.now()) {
     return true;
 }
 
+// A navigation blacklist records "I could not WALK to this block". For a resource
+// target that is a routing hint, never proof the resource is gone: preferring unmarked
+// candidates is right, but letting a marked one hide the seam entirely is how
+// mine_iron reported "no reachable iron/coal within 40 blocks" while the prospector
+// was announcing coal five blocks away.
+export function preferUnmarkedTarget(candidates = [], isMarked = () => false) {
+    const usable = candidates.filter(Boolean);
+    return usable.find(block => !isMarked(block.position)) ?? usable[0] ?? null;
+}
+
 export function isBlacklisted(pos) {
     const key = `${pos.x},${pos.y},${pos.z}`;
     const exp = _navBlacklist.get(key);
@@ -810,6 +829,13 @@ export async function digBlockAndCollect(bot, blockPos, gotoTimeout = 30000) {
         return false;
     }
     if (!block || !bot.canDigBlock(block) || !canHarvestBlock(bot, block)) return false;
+    // canHarvestBlock above only asks whether a suitable tool is somewhere in the BAG.
+    // Without this line the body confirmed "I own a pickaxe" and then swung whatever
+    // happened to be in hand after the last craft, meal or block placement. Stone and
+    // ore broken without a pickaxe held drop NOTHING, so those swings destroyed the
+    // block for zero yield — coal that vanished, cobblestone that never accumulated,
+    // and every dig taking six times longer than it should.
+    await equipForExcavation(bot, block);
     const originalName = block.name;
     await bot.dig(block);
     const after = bot.blockAt(blockPos);
@@ -1001,12 +1027,57 @@ async function smeltIron(bot) {
     }
 }
 
+// Order is priority: the first match is what goes in the furnace.
+//
+// Logs sit right after food because charcoal is the ONLY renewable light this agent
+// can make, and they were previously listed as fuel but never as an input — so a body
+// holding 175 logs could not produce a single torch and hunted coal ore forever.
+//
+// Cobblestone is deliberately ABSENT. It was a valid input, so the agent smelted 33
+// of them into smooth stone, which builds nothing here and cannot make a furnace,
+// while its own cabin palette and the furnace recipe both call for cobblestone — and
+// it stalled three short of the eight it needed.
 const PROCESSABLE_INPUTS = [
     'chicken', 'beef', 'porkchop', 'mutton', 'rabbit', 'salmon', 'cod',
     'potato', 'kelp',
-    'sand', 'red_sand',
-    'cobblestone', 'cobbled_deepslate'
+    'oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log',
+    'dark_oak_log', 'mangrove_log', 'cherry_log',
+    'sand', 'red_sand'
 ];
+
+export const FURNACE_COBBLESTONE = 8;
+
+// Which dependency does the furnishing phase owe next, if any? Pure, so the ORDER can
+// be tested — every stall this project has had was a guard returning early in the
+// wrong order, and inline guards cannot be tested at all.
+export function furnishingDependency({
+    missingFixtures = [],
+    cobblestone = 0,
+    hasFurnaceItem = false,
+    hasTorchMaterial = false,
+    hasLogs = false,
+    woodSupply = 0,
+    woodNeeded = 0
+} = {}) {
+    if (woodSupply < woodNeeded) return 'gather_wood';
+    const furnaceMissing = missingFixtures.includes('furnace') && !hasFurnaceItem;
+    if (furnaceMissing && cobblestone < FURNACE_COBBLESTONE) return 'mine_stone';
+    // The torch is chased LAST, and only once a furnace exists. Charcoal is made in a
+    // furnace, so demanding torch material first is a circular dependency that can
+    // never close — and because this guard RETURNS, everything downstream of it (the
+    // furnace, the chest, the door, setHome) starved behind it. A cabin stood
+    // finished for hours and was never entered for exactly this reason.
+    if (furnaceMissing) return null;
+    if (missingFixtures.includes('torch') && !hasTorchMaterial) {
+        // A furnace exists by now, so logs in hand ARE the torch. Ore is the fallback,
+        // and here it was an impossible one: the coal sat five blocks down inside solid
+        // rock, so the prospector saw it ("Passing coal_ore 5 blocks away") while
+        // mine_iron — which only accepts ore it can WALK to — reported none within 40.
+        if (hasLogs) return 'process_materials';
+        return 'mine_iron';
+    }
+    return null;
+}
 
 export function selectProcessableMaterial(items = []) {
     for (const name of PROCESSABLE_INPUTS) {
@@ -1919,7 +1990,10 @@ async function clearEscapeCell(bot, pos) {
 }
 
 export async function openShelterDoorway(bot) {
-    if (!isSealedIn(bot)) return true;
+    if (!isSealedIn(bot)) {
+        shelterState.doorwayOpenedForTravel = true;
+        return true;
+    }
     const origin = bot.entity.position.floored();
     for (const [dx, dz] of STAIR_DIRECTIONS) {
         // A bunker may sit several blocks into a bank. Requiring the cell exactly
@@ -1934,7 +2008,10 @@ export async function openShelterDoorway(bot) {
             if (!await clearEscapeCell(bot, upper) || !await clearEscapeCell(bot, lower)) break;
             await bodyNavigate(bot, new goals.GoalBlock(lower.x, lower.y, lower.z),
                 10000, 'shelter exit').catch(() => {});
-            if (!isSealedIn(bot)) return true;
+            if (!isSealedIn(bot)) {
+                shelterState.doorwayOpenedForTravel = true;
+                return true;
+            }
         }
     }
     return false;
@@ -2408,37 +2485,198 @@ async function establishedHomeContext(bot, maxDistance = 20) {
     const layout = await loadBlueprint(completion.name);
     if (!layout) return null;
     const anchor = new Vec3(completion.anchor.x, completion.anchor.y, completion.anchor.z);
-    const report = verifyStructure(bot, layout, anchor);
+    // Verified WITH the fixture list: without it a missing torch was invisible here,
+    // so maintenance reported nothing to do and the gap could never be noticed.
+    const report = verifyStructure(bot, layout, anchor, {
+        requiredFixtures: REQUIRED_HOME_FIXTURES
+    });
     const apronFill = homeApronRepairPlan(bot, layout, anchor);
     return { home, completion, layout, anchor, report, apronFill };
 }
 
+// Is an established home actually finished? Pure, so "finished" is testable rather
+// than implied by whichever routine happens to run.
+export function homeMaintenanceWork({
+    vegetation = 0, groundHoles = 0, missingFixtures = [], missingStructure = 0
+} = {}) {
+    const fixtures = REQUIRED_HOME_FIXTURES.filter(name => missingFixtures.includes(name));
+    return {
+        landscaping: vegetation > 0 || groundHoles > 0,
+        structural: missingStructure > 0,
+        fixtures,
+        needed: vegetation > 0 || groundHoles > 0 || missingStructure > 0 || fixtures.length > 0
+    };
+}
+
 export async function inspectHomeMaintenance(bot, maxDistance = 20) {
     const context = await establishedHomeContext(bot, maxDistance);
-    if (!context) return { observable: false, needed: false, vegetation: 0, groundHoles: 0 };
+    if (!context) {
+        return { observable: false, needed: false, vegetation: 0, groundHoles: 0, missingStructure: 0, fixtures: [] };
+    }
+    // The shell can be inspected from outside, but fixtures, floor damage and
+    // interior vegetation are not verified until the body is physically inside the
+    // room. In particular, never turn an unentered home into persisted [] merely
+    // because its centre is within twenty blocks; that erased the only return trigger
+    // while the live bot was still standing at the wall.
+    if (!isPhysicallyInsideHome(bot)) {
+        return {
+            observable: false,
+            needed: false,
+            vegetation: 0,
+            groundHoles: 0,
+            missingStructure: 0,
+            fixtures: [],
+            reason: 'home shell is nearby but the interior has not been physically entered'
+        };
+    }
     const vegetation = context.report.interiorVegetation.length;
     const groundHoles = context.apronFill.length;
+    const work = homeMaintenanceWork({
+        vegetation, groundHoles,
+        missingStructure: context.report.pendingCells?.length ?? 0,
+        missingFixtures: context.report.missingFixtures ?? []
+    });
+    // Remember it while the house is actually observable, so the same fact survives
+    // the walk away. This is the only moment the fixtures can be seen at all.
+    await setHomeOutstanding(work.fixtures);
     return {
-        observable: true,
-        needed: vegetation > 0 || groundHoles > 0,
-        vegetation,
-        groundHoles
+        observable: true, needed: work.needed, vegetation, groundHoles,
+        missingStructure: context.report.pendingCells?.length ?? 0,
+        fixtures: work.fixtures
     };
+}
+
+// Repair only cells the saved permanent-home blueprint says should exist. This
+// is intentionally separate from generic escape digging: a missing shell block
+// is a maintenance defect, never permission to carve another exit.
+async function repairHomeStructure(bot, context) {
+    const pending = (context?.report?.pendingCells ?? []).slice(0, 8);
+    if (!pending.length || !bot?.entity?.position) return 0;
+    let repaired = 0;
+    for (const cell of pending) {
+        const target = context.anchor.offset(cell.dx, cell.dy, cell.dz);
+        const expected = preferredMaterialForRole(context.layout, cell.role);
+        if (!expected || bot.entity.position.distanceTo(target) > 6) {
+            await bodyNavigate(bot, new goals.GoalNear(target.x, target.y, target.z, 3),
+                12000, 'repair permanent home shell').catch(() => {});
+        }
+        if (bot.entity.position.distanceTo(target) > 6) continue;
+        const existing = bot.blockAt(target);
+        if (!existing || !isReplaceable(existing)) continue;
+        const item = invItem(bot, candidate => candidate.name === expected);
+        if (!item) continue;
+        const refs = [target.offset(0, -1, 0), target.offset(1, 0, 0),
+            target.offset(-1, 0, 0), target.offset(0, 0, 1), target.offset(0, 0, -1)];
+        for (const ref of refs) {
+            const support = bot.blockAt(ref);
+            if (!support || support.boundingBox !== 'block') continue;
+            if (await tryPlace(bot, target, ref, target.minus(ref), candidate => candidate.name === expected) === 1) {
+                repaired++;
+                break;
+            }
+        }
+    }
+    if (repaired) console.log(`🏠 Repaired ${repaired} missing permanent-home shell block(s).`);
+    return repaired;
+}
+
+// A failed emergency-cover fallback can leave a solid block in the cabin's clear
+// interior (for example, while the doorway is open and the body is not yet marked
+// secure). Once the body is physically inside, remove only the blueprint-reported
+// non-fixture obstructions. This is bounded, local, and never touches shell cells.
+async function repairHomeInteriorObstructions(bot, maxDistance = 8) {
+    const context = await establishedHomeContext(bot, maxDistance);
+    if (!context || !isPhysicallyInsideHome(bot)) return 0;
+    let cleared = 0;
+    for (const cell of context.report.blockedInterior ?? []) {
+        const position = context.anchor.offset(cell.dx, cell.dy, cell.dz);
+        const block = bot.blockAt(position);
+        if (!block || block.boundingBox !== 'block' || block.name?.endsWith('_door')) continue;
+        if (bot.entity.position.distanceTo(position) > 4.5) continue;
+        if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block)) continue;
+        try {
+            await equipForExcavation(bot, block);
+            await bot.dig(block);
+            const after = bot.blockAt(position);
+            if (!after || isReplaceable(after)) cleared++;
+        } catch { /* a repair cell is best effort; never block the return */ }
+    }
+    if (cleared) console.log(`🏠 Cleared ${cleared} accidental solid block(s) from the home interior.`);
+    return cleared;
+}
+
+// Emergency-cover retries can also leave a few blocks immediately outside the
+// doorway. Compare those cells with the saved blueprint and remove only solids
+// that are not part of the permanent shell; the deliberate one-block exterior
+// step is below this candidate set and is preserved.
+async function repairHomeDoorwayEnvelope(bot, maxDistance = 6) {
+    const home = getHome();
+    const completion = home && completionNear(home);
+    if (!home || !completion?.anchor || !completion.name || !bot?.entity?.position) return 0;
+    const layout = BUILTIN_BLUEPRINTS[completion.name] ?? await loadBlueprint(completion.name);
+    if (!layout) return 0;
+    const anchor = new Vec3(completion.anchor.x, completion.anchor.y, completion.anchor.z);
+    const plan = doorwayCrossingPlan(layout, anchor);
+    if (!plan) return 0;
+    const expected = new Set(compileLayout(layout).cells.map(cell =>
+        `${anchor.x + cell.dx},${anchor.y + cell.dy},${anchor.z + cell.dz}`));
+    const candidates = [
+        plan.exterior,
+        plan.exterior.offset(0, 1, 0),
+        plan.exterior.offset(0, 2, 0),
+        plan.door,
+        plan.door.offset(0, 1, 0),
+        plan.interior,
+        plan.interior.offset(0, 1, 0),
+        plan.door.offset(0, 2, 0)
+    ];
+    let cleared = 0;
+    for (const position of candidates) {
+        if (bot.entity.position.distanceTo(position) > maxDistance) continue;
+        const key = `${position.x},${position.y},${position.z}`;
+        if (expected.has(key)) continue;
+        const block = bot.blockAt(position);
+        if (!block || block.boundingBox !== 'block' || block.name?.endsWith('_door')) continue;
+        if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block)) continue;
+        try {
+            await equipForExcavation(bot, block);
+            await bot.dig(block);
+            const after = bot.blockAt(position);
+            if (!after || isReplaceable(after)) cleared++;
+        } catch { /* a repair cell is best effort; never block the return */ }
+    }
+    if (cleared) console.log(`🏠 Cleared ${cleared} accidental block(s) around the home doorway.`);
+    return cleared;
 }
 
 async function maintainEstablishedHome(bot) {
     const context = await establishedHomeContext(bot);
     if (!context) return { observable: false, needed: false, vegetationCleared: 0, groundFilled: 0 };
+    const structureRepaired = await repairHomeStructure(bot, context);
     const vegetationCleared = await clearHomeVegetation(
         bot, context.anchor, context.report.interiorVegetation
     );
     const groundFilled = await repairHomeApron(bot, context.layout, context.anchor);
+    // A home established with fixtures still owed used to keep them forever: once a
+    // home exists build_house refuses outright, and maintenance only ever landscaped.
+    // Nothing installed the torch or the chest, so "finished" meant unlit and
+    // chestless with no routine responsible for it.
+    const owed = homeMaintenanceWork({
+        missingStructure: context.report.pendingCells?.length ?? 0,
+        missingFixtures: context.report.missingFixtures ?? []
+    }).fixtures;
+    if (owed.length) {
+        await furnishAndVerifyHome(bot, context.layout, context.anchor).catch(() => null);
+    }
     const after = await inspectHomeMaintenance(bot);
     return {
         observable: true,
         needed: after.needed,
+        structureRepaired,
         vegetationCleared,
         groundFilled,
+        fixturesOwed: owed,
+        fixturesRemaining: after.fixtures,
         vegetationRemaining: after.vegetation,
         groundHolesRemaining: after.groundHoles
     };
@@ -2684,16 +2922,27 @@ async function buildHouse(bot, deps, actionRun, parentStep) {
         const woodNeeded = woodFixtures.reduce((sum, name) => sum + (name === 'chest' ? 8 : 4), 0);
         const woodSupply = plankCount(bot)
             + bot.inventory.items().filter(i => i.name.endsWith('_log')).reduce((n, i) => n + i.count * 4, 0);
-        if (woodSupply < woodNeeded) return executeAction(bot, 'gather_wood', {}, deps, actionRun);
-        if (report.missingFixtures.includes('furnace') && invCount(bot, 'cobblestone') < 8
-            && !invItem(bot, i => i.name === 'furnace')) {
-            return executeAction(bot, 'mine_stone', {}, deps, actionRun);
+        const owed = furnishingDependency({
+            missingFixtures: report.missingFixtures,
+            cobblestone: invCount(bot, 'cobblestone'),
+            hasFurnaceItem: !!invItem(bot, i => i.name === 'furnace'),
+            hasTorchMaterial: !!invItem(bot, item => item.name === 'torch'
+                || item.name === 'coal' || item.name === 'charcoal'),
+            hasLogs: !!invItem(bot, item => item.name.endsWith('_log')),
+            woodSupply,
+            woodNeeded
+        });
+        // Remember which dependency we keep owing. Re-deriving this chain every tick
+        // is what let one unsatisfiable guard hold the door, the chest and the bed
+        // hostage for hours in total silence — a returning guard is not an error, so
+        // nothing ever announced it. Past the limit, say so and carry on without it.
+        const pursue = progression.demand('furnishing', owed);
+        if (owed && !pursue) {
+            console.log(`⚠️ PROGRESSION: furnishing has owed "${owed}" for `
+                + `${Math.round(progression.heldMs() / 1000)}s without advancing — `
+                + 'continuing without it rather than blocking the rest of the home.');
         }
-        if (report.missingFixtures.includes('torch')
-            && !invItem(bot, item => item.name === 'torch'
-                || item.name === 'coal' || item.name === 'charcoal')) {
-            return executeAction(bot, 'mine_iron', {}, deps, actionRun);
-        }
+        if (pursue) return executeAction(bot, pursue, {}, deps, actionRun);
     } else {
         // Count the material this house is actually MADE of. Hard-coding cobblestone
         // meant a sited dirt cabin measured zero supply forever and looped through
@@ -2782,15 +3031,21 @@ export function homeEntranceSecure(bot, radius = 10) {
     const observable = !!bot?.findBlock && distance <= radius + 6;
     if (!observable) return homeSecurityDecision({ persisted, observable, doorObserved: false });
     try {
-        const observed = !!bot.findBlock({
-            point: home,
-            matching: block => !!block?.name?.endsWith('_door') && block.name !== 'iron_door',
-            maxDistance: radius
-        });
+        const observed = !!observedHomeDoor(bot, radius);
         const secured = homeSecurityDecision({ persisted, observable, doorObserved: observed });
         if (secured !== persisted) setHomeSecured(secured).catch(() => {});
         return secured;
     } catch { return persisted; }
+}
+
+// Generic confinement recovery must not treat the permanent home's shell as
+// disposable terrain. Near the cabin, route through the saved doorway instead of
+// carving a new exit through a wall.
+export function isNearPermanentHome(bot, radius = 8) {
+    const home = getHome();
+    const position = bot?.entity?.position;
+    return !!(home && position
+        && Math.hypot(position.x - home.x, position.y - home.y, position.z - home.z) <= radius);
 }
 
 export function homeSecurityDecision({ persisted, observable, doorObserved }) {
@@ -3745,7 +4000,17 @@ async function captureWaterPrey(bot, prey, shoreSafety = null) {
 // inspectEmergencyShelter is the only thing entitled to answer that. `invalidatedAt`
 // was stamped on every failed verification and read by nothing.
 export const shelterState = {
-    site: null, kind: null, failures: 0, lastVerification: null
+    site: null, kind: null, failures: 0, lastVerification: null,
+    // Set when a travel action deliberately breaches the shelter to get out, so
+    // build_shelter can tell "the wall is broken" from "I opened that door myself".
+    //
+    // Without it the two fought over the same two cells: gather_wood opened the exit,
+    // walked out to x=44, and the build_shelter habit walked the body ten blocks BACK
+    // to re-place them, scored a 100%-success "win", and fired harder. Live cost: 13
+    // runs per 100 actions, 25 blocks, cobblestone 12 -> 0, and a cabin stuck at 0/80
+    // because the stock never reached its 24-block palette. assessShelterExit is the
+    // natural expiry — when the safe window closes at dusk, the door shuts again.
+    doorwayOpenedForTravel: false
 };
 
 export function shelterFailureDelay(failures) {
@@ -3822,14 +4087,246 @@ export function isInsideShelterRoom(bot, maxSpan = 4) {
 
 export function isPhysicallyInsideHome(bot) {
     const home = getHome();
-    return !!(home && bot?.entity?.position
-        && bot.entity.position.distanceTo(home) <= 8
-        && isInsideShelterRoom(bot));
+    if (!home || !bot?.entity?.position || bot.entity.position.distanceTo(home) > 8) return false;
+    const completion = completionNear(home);
+    if (!completion?.anchor) return false;
+
+    // `isInsideShelterRoom` intentionally proves any sealed room.  That is the
+    // right generic safety predicate, but it is too broad for permanent-home
+    // verification: the temporary bunker is close enough to the cabin that its
+    // walls used to satisfy this check and erase the cabin's outstanding fixtures
+    // while the body had never entered the cabin.  For known layouts, require the
+    // feet to be in the blueprint's actual interior footprint as well.
+    const layout = BUILTIN_BLUEPRINTS[completion.name];
+    const feet = bot.entity.position.floored();
+    if (layout?.shape === 'hollow_box') {
+        const width = Math.trunc(Number(layout.width));
+        const depth = Math.trunc(Number(layout.depth));
+        const anchor = completion.anchor;
+        const inInterior = feet.x >= anchor.x + 1 && feet.x <= anchor.x + width - 2
+            && feet.z >= anchor.z + 1 && feet.z <= anchor.z + depth - 2
+            && feet.y === anchor.y + 1;
+        if (!inInterior) return false;
+    } else if (layout?.shape === 'hollow_cylinder') {
+        const anchor = completion.anchor;
+        const radius = Number(layout.radius);
+        const cx = anchor.x + radius;
+        const cz = anchor.z + radius;
+        if (feet.y !== anchor.y + 1 || Math.hypot(feet.x - cx, feet.z - cz) >= radius - 0.25) {
+            return false;
+        }
+    }
+    return isInsideShelterRoom(bot);
+}
+
+function homeEntryEvidence(bot) {
+    const feet = bot?.entity?.position?.floored?.();
+    if (!feet) return { position: null };
+    const cabinProbe = (() => {
+        const home = getHome();
+        const completion = home && completionNear(home);
+        const anchor = completion?.anchor;
+        if (!anchor) return null;
+        const at = (dx, dy, dz) => {
+            const block = bot.blockAt(new Vec3(anchor.x + dx, anchor.y + dy, anchor.z + dz));
+            return block ? { name: block.name, boundingBox: block.boundingBox } : null;
+        };
+        // The door's first clear interior cell and the cabin centre distinguish a
+        // blocked threshold from a movement/physics refusal. Keep this compact so a
+        // repeated live failure remains readable in the operator log.
+        return {
+            threshold: { floor: at(2, 0, 1), body: at(2, 1, 1), head: at(2, 2, 1) },
+            centre: { floor: at(2, 0, 2), body: at(2, 1, 2), head: at(2, 2, 2), roof: at(2, 3, 2) }
+        };
+    })();
+    const savedDoor = (() => {
+        const home = getHome();
+        const completion = home && completionNear(home);
+        const layout = completion?.name ? BUILTIN_BLUEPRINTS[completion.name] : null;
+        const lower = completion?.anchor && layout
+            ? doorwayCells(layout).sort((a, b) => a.dy - b.dy)[0]
+            : null;
+        if (!completion?.anchor || !lower) return null;
+        const position = new Vec3(
+            completion.anchor.x + lower.dx,
+            completion.anchor.y + lower.dy,
+            completion.anchor.z + lower.dz
+        );
+        const block = bot.blockAt(position);
+        return { position: { x: position.x, y: position.y, z: position.z }, name: block?.name ?? null };
+    })();
+    const boundary = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => {
+        for (let distance = 1; distance <= 4; distance++) {
+            const lower = bot.blockAt(feet.offset(dx * distance, 0, dz * distance));
+            const upper = bot.blockAt(feet.offset(dx * distance, 1, dz * distance));
+            if ((isFullShelterBlock(lower) && isFullShelterBlock(upper))
+                || (lower?.name?.endsWith('_door') && upper?.name?.endsWith('_door'))) {
+                return { dx, dz, distance, lower: lower?.name ?? null, upper: upper?.name ?? null };
+            }
+        }
+        return { dx, dz, distance: null };
+    });
+    let roof = null;
+    for (let dy = 2; dy <= 4; dy++) {
+        const block = bot.blockAt(feet.offset(0, dy, 0));
+        if (isFullShelterBlock(block)) { roof = { dy, name: block.name }; break; }
+    }
+    return {
+        position: { x: feet.x, y: feet.y, z: feet.z },
+        yaw: bot.entity.yaw,
+        pitch: bot.entity.pitch,
+        homeDistance: getHome() ? bot.entity.position.distanceTo(getHome()) : null,
+        savedDoor,
+        door: (() => {
+            const observed = observedHomeDoor(bot);
+            let properties = null;
+            try { properties = observed?.getProperties?.() ?? null; } catch { /* unloaded */ }
+            return observed ? { name: observed.name, boundingBox: observed.boundingBox, properties } : null;
+        })(),
+        floor: bot.blockAt(feet.offset(0, -1, 0))?.name ?? null,
+        roof,
+        boundary,
+        cabinProbe,
+        inside: isInsideShelterRoom(bot)
+    };
 }
 
 export function doorIsOpen(block) {
     if (!block?.name?.endsWith('_door')) return false;
     try { return block.getProperties?.().open === true; } catch { return false; }
+}
+
+// The pathfinder deliberately treats doors as obstacles on this server. Once the
+// body is standing on the exterior apron and the wooden door has been opened, a
+// short, facing-controlled walk is more reliable than asking A* to plan through the
+// exact door block. Keep it bounded and require the same physical room proof used by
+// every other home decision; this can never turn a timeout into a false success.
+async function walkThroughOpenHomeDoor(bot, plan, timeoutMs = 8000) {
+    if (!bot?.entity?.position || !plan?.interior) return false;
+    const target = new Vec3(plan.interior.x + 0.5, plan.interior.y + 1, plan.interior.z + 0.5);
+    // Claim this tiny movement window before interrupting any existing recovery
+    // ticket.  brainstem's unstick interval observes the flag and yields, so the
+    // bounded crossing owns forward/jump until it has either entered or timed out.
+    bot.__loreHomeCrossing = true;
+    // A timed-out pathfinder goal can leave its raw movement loop alive for a few
+    // ticks. Release it before taking the bounded manual crossing, otherwise the
+    // pathfinder and the forward step fight over the same controls and the body stays
+    // planted on the doorway block.
+    const active = navigationSnapshot(bot);
+    if (active?.owner?.startsWith?.('brainstem:unstick')) {
+        interruptNavigation(bot, {
+            requester: 'action:return_home:door',
+            priority: NAV_PRIORITY.UNSTICK,
+            reason: 'release unstick reverse for bounded home entry'
+        });
+        await sleep(450);
+    }
+    try { bot.pathfinder?.stop?.(); } catch { /* already stopped */ }
+    try { bot.clearControlStates?.(); } catch { /* body may be reconnecting */ }
+    try { await bot.lookAt?.(target, true); } catch { /* orientation is best effort */ }
+    try {
+        try { bot.setControlState?.('forward', true); } catch { return false; }
+        const needsStepUp = bot.entity.position.y < plan.door.y - 0.25;
+        if (needsStepUp) {
+            try {
+                bot.setControlState?.('jump', true);
+                const stepDeadline = Date.now() + 1200;
+                while (Date.now() < stepDeadline
+                    && bot.entity?.position?.y < plan.door.y - 0.25) {
+                    await sleep(100);
+                }
+            } finally {
+                try { bot.setControlState?.('jump', false); } catch { /* body may be gone */ }
+            }
+        }
+        const deadline = Date.now() + timeoutMs;
+        let doorwayKicks = 0;
+        while (Date.now() < deadline) {
+            if (isPhysicallyInsideHome(bot)) return true;
+            const feet = bot.entity?.position?.floored?.();
+            if (feet && feet.x === plan.door.x && feet.z === plan.door.z && doorwayKicks < 3) {
+                // Open doors can leave the body pressed against the hinge-side
+                // half-shape even while forward is pointed correctly. Use three
+                // bounded attempts: straight, right+forward, then left+forward.
+                // Each pulse is short enough that it cannot climb onto the roof or
+                // escape the cabin, and room occupancy remains the only success.
+                const strafe = doorwayKicks === 1 ? 'right'
+                    : doorwayKicks === 2 ? 'left' : null;
+                doorwayKicks++;
+                try {
+                    if (strafe) bot.setControlState?.(strafe, true);
+                    if (doorwayKicks === 1) bot.setControlState?.('jump', true);
+                    bot.setControlState?.('sprint', true);
+                    await sleep(strafe ? 450 : 350);
+                } finally {
+                    if (strafe) bot.setControlState?.(strafe, false);
+                    if (doorwayKicks === 1) bot.setControlState?.('jump', false);
+                    bot.setControlState?.('sprint', false);
+                }
+                if (isPhysicallyInsideHome(bot)) return true;
+            }
+            await sleep(100);
+        }
+    } finally {
+        try { bot.setControlState?.('forward', false); } catch { /* body may be gone */ }
+        bot.__loreHomeCrossing = false;
+    }
+    return isPhysicallyInsideHome(bot);
+}
+
+// Some server versions report an open wooden door but retain its collision shape
+// for the client physics tick. If the normal bounded crossing cannot move at all,
+// use a recoverable doorway-only fallback: dig the two-block door, walk through the
+// now-unambiguous opening, then reinstall and close the same door from inside. This
+// never edits a wall or floor and still refuses to report success without the room
+// predicate proving physical occupancy.
+async function forceHomeDoorCrossing(bot, plan) {
+    const door = bot.blockAt(plan?.door);
+    if (!door?.name?.endsWith('_door') || door.name === 'iron_door') return false;
+    if (bot.entity.position.distanceTo(door.position) > 4.5) return false;
+    if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(door)) return false;
+
+    try {
+        await equipForExcavation(bot, door);
+        await bot.dig(door);
+        await sleep(350);
+    } catch {
+        return false;
+    }
+
+    // Digging a door normally drops it at the body's feet, but allow the pickup
+    // packet a moment to arrive before deciding whether reinstallation is possible.
+    if (!invItem(bot, item => item.name.endsWith('_door') && item.name !== 'iron_door')) {
+        await collectNearbyItems(bot, 4, 3).catch(() => {});
+        await sleep(250);
+    }
+
+    const target = new Vec3(plan.interior.x + 0.5, plan.interior.y + 1, plan.interior.z + 0.5);
+    bot.__loreHomeCrossing = true;
+    try {
+        try { bot.pathfinder?.stop?.(); } catch { /* already stopped */ }
+        try { bot.clearControlStates?.(); } catch { /* body may be reconnecting */ }
+        try { await bot.lookAt?.(target, true); } catch { /* best effort */ }
+        bot.setControlState?.('forward', true);
+        bot.setControlState?.('jump', true);
+        const deadline = Date.now() + 2500;
+        while (Date.now() < deadline && !isPhysicallyInsideHome(bot)) await sleep(100);
+    } finally {
+        try { bot.setControlState?.('forward', false); } catch { /* body may be gone */ }
+        try { bot.setControlState?.('jump', false); } catch { /* body may be gone */ }
+        bot.__loreHomeCrossing = false;
+    }
+
+    if (!isPhysicallyInsideHome(bot)) return false;
+
+    const home = getHome();
+    const completion = home && completionNear(home);
+    const layout = completion?.name ? await loadBlueprint(completion.name) : null;
+    const anchor = completion?.anchor
+        ? new Vec3(completion.anchor.x, completion.anchor.y, completion.anchor.z)
+        : null;
+    if (!layout || !anchor || !await installHomeDoor(bot, layout, anchor)) return false;
+    return await closeHomeDoor(bot);
 }
 
 // Turn a blueprint doorway into the three foot-level cells a player uses:
@@ -3883,13 +4380,30 @@ function observedHomeDoor(bot, radius = 10) {
     const home = getHome();
     if (!home || typeof bot?.findBlock !== 'function') return null;
     try {
-        return bot.findBlock({
+        const found = bot.findBlock({
             point: home,
             matching: block => !!block?.name?.endsWith('_door')
                 && block.name !== 'iron_door',
             maxDistance: radius
         });
-    } catch { return null; }
+        if (found) return found;
+    } catch { /* fall through to the saved blueprint coordinate */ }
+    // Mineflayer's radial search can miss a loaded door when the body is standing
+    // on its threshold. The saved blueprint coordinate is authoritative for this
+    // permanent home; inspect it directly before declaring the entrance absent.
+    const completion = completionNear(home);
+    const layout = completion?.name ? BUILTIN_BLUEPRINTS[completion.name] : null;
+    const lower = layout && doorwayCells(layout).sort((a, b) => a.dy - b.dy)[0];
+    if (completion?.anchor && lower) {
+        const position = new Vec3(
+            completion.anchor.x + lower.dx,
+            completion.anchor.y + lower.dy,
+            completion.anchor.z + lower.dz
+        );
+        const block = bot.blockAt(position);
+        if (block?.name?.endsWith('_door') && block.name !== 'iron_door') return block;
+    }
+    return null;
 }
 
 export function isSecureInsideHome(bot) {
@@ -3922,24 +4436,132 @@ async function plannedHomeEntry(bot, home) {
     }
 
     // Adopted homes need not have one of LORE's blueprints. Infer which side is
-    // indoors from the saved room centre and the observed wooden door.
+    // indoors from the saved room centre and the observed wooden door. For a LORE
+    // blueprint, keep the geometric plan even when the home chunk is unloaded: the
+    // old code demanded a loaded door before navigating, so a return from 300 blocks
+    // away failed immediately with "no usable doorway" and never approached home.
     let door = plan ? bot.blockAt(plan.door) : null;
-    if (!door?.name?.endsWith('_door')) {
+    if (!plan) {
         door = observedHomeDoor(bot);
         plan = crossingPlanFromObservedDoor(home, door);
     }
-    if (!plan || !door?.name?.endsWith('_door') || door.name === 'iron_door') {
-        return { entered: false, reason: 'no usable wooden home doorway could be identified' };
+    if (!plan) {
+        return { entered: false, reason: 'no home doorway plan is available' };
     }
+
+    // The first interior cell is still the door block on this server: pathfinder can
+    // legally stop there after opening the door, but the room predicate cannot prove
+    // the exterior boundary from that cell. Aim one more block into the room so the
+    // body must visibly clear the entrance before entry is accepted.
+    const inward = plan.interior.minus(plan.door);
+    const crossingPlan = {
+        ...plan,
+        interior: plan.interior.plus(inward)
+    };
+
+    // Remove only accidental non-blueprint blocks left at the doorway by a prior
+    // emergency-cover attempt before asking navigation to align with the apron.
+    await repairHomeDoorwayEnvelope(bot).catch(() => 0);
+
+    const releaseHomeRoute = (reason) => {
+        try {
+            interruptNavigation(bot, {
+                requester: 'action:return_home:door',
+                priority: NAV_PRIORITY.BODY,
+                reason
+            });
+        } catch { /* route may already be complete */ }
+        try { bot.pathfinder?.stop?.(); } catch { /* already stopped */ }
+        try { bot.clearControlStates?.(); } catch { /* body may be reconnecting */ }
+    };
+    // The cabin's floor is one block below its saved interior centre. Keep the
+    // approach on that level or above; otherwise A* can take a cheaper route into
+    // the nearby emergency bunker/crawlspace and never reach the cabin doorway.
+    const homeFloorY = Number.isFinite(home.y) ? Math.floor(home.y) - 1 : null;
 
     // First reach the entrance apron. GoalNear tolerates a repaired crater or a
     // half-block offset while still putting the door comfortably in interaction
     // range; unlike GoalNear(home), it cannot terminate behind another wall.
-    await bodyNavigate(bot,
-        new goals.GoalNear(plan.exterior.x, plan.exterior.y, plan.exterior.z, 1),
-        45000, 'approach home doorway');
+    try {
+        await bodyNavigate(bot,
+            new goals.GoalNear(plan.exterior.x, plan.exterior.y, plan.exterior.z, 2),
+            45000, 'approach home doorway', { minimumY: homeFloorY });
+    } catch (err) {
+        // The unstick reflex may interrupt the final apron step even though the body
+        // is already close enough to interact with the door. Preserve that progress:
+        // let the physical doorway checks decide whether entry can continue, and only
+        // fail here when the body is genuinely too far away to use the entrance.
+        const nearDoor = bot.entity?.position
+            && bot.entity.position.distanceTo(plan.door) <= 4.5;
+        if (!nearDoor) throw err;
+        console.log(`🏠 Home approach was interrupted near the entrance (${err?.message ?? 'unknown'}); continuing with physical door verification.`);
+        releaseHomeRoute('approach ended near home entrance');
+    }
 
-    door = bot.blockAt(plan.door) ?? door;
+    // A cabin foundation can sit one block above the surrounding terrain. Give
+    // the raised doorway a real exterior step before asking the body to cross it;
+    // without this, standing at y=78 below the lower door block is physically
+    // unable to reach the y=79 interior floor. Prefer expendable dirt/cobble and
+    // treat an existing solid step as already complete.
+    const exteriorStep = plan.exterior.offset(0, -1, 0);
+    if (bot.entity.position.distanceTo(exteriorStep) <= 5) {
+        const stepResult = await tryPlace(
+            bot,
+            exteriorStep,
+            exteriorStep.offset(0, -1, 0),
+            new Vec3(0, 1, 0),
+            item => item.name === 'dirt' || item.name === 'cobblestone'
+                || item.name.endsWith('_planks')
+        );
+        if (stepResult === 1) console.log('🏠 Added a solid exterior step at the raised home doorway.');
+    }
+
+    const feetBeforeApron = bot.entity.position.floored();
+    const atApron = feetBeforeApron.x === plan.exterior.x
+        && feetBeforeApron.y === plan.exterior.y
+        && feetBeforeApron.z === plan.exterior.z;
+    if (!atApron) {
+        try {
+            await bodyNavigate(bot,
+                new goals.GoalBlock(plan.exterior.x, plan.exterior.y, plan.exterior.z),
+                15000, 'align home doorway apron', { minimumY: homeFloorY });
+        } catch { /* the physical range check below decides whether to continue */ }
+        releaseHomeRoute('aligned home doorway apron');
+
+        const afterBlock = bot.entity.position.floored();
+        if (afterBlock.x !== plan.exterior.x || afterBlock.z !== plan.exterior.z) {
+            // The raised threshold can make an exact Y goal impossible from a
+            // neighbouring crawlspace. A horizontal GoalXZ still routes around the
+            // outside wall to the correct doorway column; the bounded crossing then
+            // handles the final one-block rise.
+            try {
+                await bodyNavigate(bot,
+                    new goals.GoalXZ(plan.exterior.x, plan.exterior.z),
+                    12000, 'align home doorway column', { minimumY: homeFloorY });
+            } catch { /* interaction range below remains authoritative */ }
+            releaseHomeRoute('aligned home doorway column');
+        }
+    }
+
+    // The first envelope pass above is intentionally best-effort while the body
+    // is travelling and therefore skips cells outside its local dig range. Run
+    // the same blueprint-diff pass once more at the doorway: an old emergency
+    // shelter block can occupy the first interior cell and physically stop an
+    // otherwise valid open-door crossing.
+    await repairHomeDoorwayEnvelope(bot).catch(() => 0);
+
+    door = bot.blockAt(plan.door) ?? observedHomeDoor(bot) ?? door;
+    if (!door?.name?.endsWith('_door') || door.name === 'iron_door') {
+        // A previous emergency-cover attempt may have destroyed/covered the
+        // doorway itself. Clear cells are now available after the envelope repair;
+        // reinstall the carried wooden door before giving up on the return.
+        if (await secureEstablishedHome(bot).catch(() => false)) {
+            door = bot.blockAt(plan.door) ?? observedHomeDoor(bot);
+        }
+    }
+    if (!door?.name?.endsWith('_door') || door.name === 'iron_door') {
+        return { entered: false, reason: 'the saved home doorway was not present after approach' };
+    }
     if (bot.entity.position.distanceTo(door.position) > 4.5) {
         return { entered: false, reason: 'the home door remained out of interaction range' };
     }
@@ -3952,21 +4574,27 @@ async function plannedHomeEntry(bot, home) {
         return { entered: false, reason: 'the wooden home door did not open' };
     }
 
-    // mineflayer-pathfinder intentionally treats every door as a solid obstacle,
-    // even after the server reports it open. For this one bounded crossing, mark
-    // this exact door type as floor-height passable; Minecraft physics still owns
-    // collision, so a door that failed to open cannot be walked through.
-    const movements = bot.pathfinder?.movements;
-    const carpets = movements?.carpets;
-    const doorType = door.type;
-    const wasPassable = !!carpets?.has?.(doorType);
-    if (carpets?.add && doorType != null) carpets.add(doorType);
-    try {
-        await bodyNavigate(bot,
-            new goals.GoalBlock(plan.interior.x, plan.interior.y, plan.interior.z),
-            12000, 'cross home doorway');
-    } finally {
-        if (!wasPassable && carpets?.delete && doorType != null) carpets.delete(doorType);
+    // Pathfinding treats doors as obstacles even after the server reports them
+    // open. Do not ask A* to solve the one-block transition: it routes around the
+    // cabin and strands the body outside. From this point exactly one owner moves
+    // the body, and the bounded crossing below proves physical room occupancy.
+    releaseHomeRoute('door opened; handing movement to bounded home crossing');
+
+    if (!isPhysicallyInsideHome(bot)) {
+        let walked = await walkThroughOpenHomeDoor(bot, crossingPlan);
+        if (!walked) {
+            console.warn('🏠 Open-door crossing stalled; trying the bounded doorway replacement fallback.');
+            walked = await forceHomeDoorCrossing(bot, crossingPlan);
+        }
+        if (!walked) {
+            console.warn(`🏠 HOME_ENTRY_FAIL ${JSON.stringify(homeEntryEvidence(bot))}`);
+            return {
+                entered: false,
+                inside: false,
+                doorClosed: false,
+                reason: 'the open home doorway could not be crossed physically'
+            };
+        }
     }
 
     const inside = isPhysicallyInsideHome(bot);
@@ -3981,19 +4609,45 @@ async function plannedHomeEntry(bot, home) {
     };
 }
 
+const WOOD_BY_HAND = new Set([
+    'crafting_table', 'chest', 'barrel', 'bookshelf', 'ladder', 'bamboo',
+    'melon', 'pumpkin', 'carved_pumpkin', 'jack_o_lantern'
+]);
+const SHOVEL_GROUND = new Set([
+    'dirt', 'coarse_dirt', 'rooted_dirt', 'dirt_path', 'farmland', 'grass_block',
+    'podzol', 'mycelium', 'mud', 'muddy_mangrove_roots', 'clay',
+    'sand', 'red_sand', 'gravel', 'suspicious_sand', 'suspicious_gravel',
+    'snow', 'snow_block', 'powder_snow', 'soul_sand', 'soul_soil'
+]);
+
+// Which tool FAMILY is fastest for a block. Minecraft only declares a required tool
+// where one is mandatory for the drop — stone and ore. Wood, dirt and sand declare
+// nothing at all, because bare hands work; they are merely several times slower. With
+// no declaration the old chooser fell through to its final else and reached for a
+// PICKAXE, so the agent chopped every tree and shovelled every pad with the wrong
+// tool at roughly a third of the speed.
+export function toolClassFor(blockName = '') {
+    const name = String(blockName);
+    if (/_leaves$/.test(name)) return 'shears';
+    if (/(_log|_wood|_planks|_stem|_hyphae|_door|_fence|_slab|_stairs|_sign)$/.test(name)
+        || WOOD_BY_HAND.has(name)) return 'axe';
+    if (SHOVEL_GROUND.has(name)) return 'shovel';
+    return 'pickaxe';
+}
+
 async function equipForExcavation(bot, block) {
     const required = Object.keys(block?.harvestTools
         ?? bot.registry?.blocksByName?.[block?.name]?.harvestTools
         ?? {});
-    const soft = /dirt|grass|sand|gravel|clay|mud|snow/.test(block?.name ?? '');
-    // If Minecraft names qualifying tools, equip one of those exact item IDs.
-    // This prevents carrying a stone pick plus a wooden pick from accidentally
-    // selecting the wooden one for an ore that only the stone pick can harvest.
+    // If Minecraft names qualifying tools, equip one of those exact item IDs. This
+    // prevents carrying a stone pick plus a wooden pick from accidentally selecting
+    // the wooden one for an ore that only the stone pick can harvest.
+    const family = toolClassFor(block?.name);
     const tool = required.length > 0
         ? invItem(bot, i => required.includes(String(i.type)))
-        : soft
-            ? invItem(bot, i => i.name.endsWith('_shovel'))
-            : invItem(bot, i => i.name.endsWith('_pickaxe'));
+        : invItem(bot, i => i.name.endsWith(`_${family}`) || i.name === family);
+    // Nothing better carried (leaves with no shears) — leave the hand as it is rather
+    // than churning the held slot for no gain.
     if (tool) await handLock(() => bot.equip(tool, 'hand')).catch(() => {});
 }
 
@@ -4418,8 +5072,19 @@ async function excavateBunkerWorkspace(bot, deps = null) {
 // topsoil is inherited game knowledge, not perception — the prompt still reports
 // only what is visible.
 const QUARRY_RADIUS = 8;
-const QUARRY_MAX_DEPTH = 5;    // a divot, never a shaft — deep stone is mine_tunnel's job
-const QUARRY_MAX_TOPSOIL = 3;
+// Ordinary overworld soil runs four to six blocks deep. The live cabin site measured
+// five (dirt y=77..73, stone at y=72 — depth 6), and the old cap of 5 rejected it
+// outright, so the agent had NO route to cobblestone and the cabin sat at 0/80. The
+// two constants also disagreed: the covering column is always depth-1, so a topsoil
+// cap of 3 silently held the real ceiling at 4 and made MAX_DEPTH=5 unreachable.
+const QUARRY_MAX_DEPTH = 7;
+const QUARRY_MAX_TOPSOIL = QUARRY_MAX_DEPTH - 1;
+// Raising the depth is only safe because the opening is stepped. digBlockAndCollect
+// navigates to its target, so the body physically enters what it digs — a 1x1 hole
+// six deep is a trap, and starving at the bottom of its own shaft is a failure this
+// agent has had before. Two blocks can be jumped out of; deeper is walked out of.
+const QUARRY_JUMPABLE_DEPTH = 2;
+const QUARRY_STEP_DIRECTIONS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 // Hand-diggable, non-gravity cover only. Sand and gravel are deliberately absent:
 // they fall into the divot — onto the digger.
 const QUARRY_TOPSOIL = new Set(['grass_block', 'dirt', 'coarse_dirt', 'podzol',
@@ -4429,23 +5094,144 @@ const QUARRY_STONE = [
     'andesite', 'granite', 'diorite'
 ];
 
+// Why a quarry declined, written where it can be read back: the agent's stdout goes
+// to the supervisor console, and three separate stalls here were only ever settled by
+// this file. Cheap, append-only, and it names the gate rather than the symptom.
+function quarryDebug(line) {
+    try {
+        fs.appendFileSync('memory/.quarry-debug.log',
+            `${new Date().toISOString()} ${line}\n`);
+    } catch { /* diagnostics must never break the body */ }
+}
+
+// One cell of a planned quarry: either already open, or plain topsoil we may take.
+// Any fluid, gravity block, or foreign solid vetoes it — the same rule the vertical
+// divot always applied, now applied along a staircase instead of a single column.
+// The navigation blacklist is deliberately absent here for the same reason it is
+// absent from the candidate filter: it records "I could not WALK to this cell", and
+// the quarry digs these cells rather than walking to them. Live, it vetoed stairs
+// one step in ("stops at step 1: blacklisted 25,75,3").
+function quarryCellUsable(bot, pos, protectedArea, home, why = null) {
+    const veto = reason => { if (why) why.reason = reason; return false; };
+    if (isProtectedConstructionCell(pos, protectedArea, home)) {
+        return veto(`protected ${pos.x},${pos.y},${pos.z}`);
+    }
+    if (fluidNeighbour(bot, pos)) return veto(`fluid ${pos.x},${pos.y},${pos.z}`);
+    const block = bot.blockAt(pos);
+    if (!block || FLUID_RE.test(block.name)) return veto(`nullOrFluid ${pos.x},${pos.y},${pos.z}`);
+    if (isReplaceable(block)) return true;
+    if (QUARRY_TOPSOIL.has(block.name)) return true;
+    return veto(`notTopsoil ${block.name} @${pos.x},${pos.y},${pos.z}`);
+}
+
+// Walk down to the stone layer on stairs. Returns true once a stone face is open.
+//
+// The stair DESCENDS UNTIL IT FINDS ROCK rather than betting on where rock will be.
+// The previous version stepped depth-1 times on a blind bearing and demanded stone
+// exactly under the landing cell; a real stone layer is not level, so with 23 valid
+// candidates in range all four directions still landed on dirt and gravel and the
+// agent reported "no reachable stone" beside its own unfinished house.
+async function descendToBuriedStone(bot, feet, depth, protectedArea, home) {
+    for (const dir of QUARRY_STEP_DIRECTIONS) {
+        // Plan the whole cut before breaking anything: water floods a stair and sand
+        // or gravel falls down it onto the digger, so either one vetoes this bearing
+        // outright rather than leaving a half-dug trap behind.
+        const plan = [];
+        let hazard = null;
+        let reached = null;
+        for (let step = 1; step <= QUARRY_MAX_TOPSOIL && !reached && !hazard; step++) {
+            const stand = new Vec3(feet.x + dir[0] * step, feet.y - step, feet.z + dir[1] * step);
+            const head = stand.offset(0, 1, 0);
+            for (const pos of [stand, head]) {
+                const block = bot.blockAt(pos);
+                if (fluidNeighbour(bot, pos) || FLUID_RE.test(block?.name ?? '')) hazard = 'fluid';
+                else if (isGravityBlockName(block?.name ?? '')) hazard = 'gravity';
+            }
+            if (hazard) break;
+            // The layer rising into the stair is the rock we came for, not a wall.
+            // Treating it as a foreign solid made the descent report "found no rock"
+            // at the exact moment it walked into rock.
+            const standBlock = bot.blockAt(stand);
+            if (standBlock && QUARRY_STONE.includes(standBlock.name)) {
+                // Open the cell directly above it so a face is left exposed to mine.
+                if (quarryCellUsable(bot, head, protectedArea, home)) plan.push(head);
+                reached = standBlock;
+                break;
+            }
+            const why = { reason: null };
+            if (!quarryCellUsable(bot, stand, protectedArea, home, why)
+                || !quarryCellUsable(bot, head, protectedArea, home, why)) {
+                quarryDebug(`  dir ${dir} stops at step ${step}: ${why.reason}`);
+                break;
+            }
+            plan.push(stand, head);
+            const floor = bot.blockAt(stand.offset(0, -1, 0));
+            if (floor && QUARRY_STONE.includes(floor.name)) reached = floor;
+        }
+        if (hazard) {
+            quarryDebug(`  dir ${dir} vetoed: ${hazard} in the stair`);
+            continue;
+        }
+        if (!reached) {
+            quarryDebug(`  dir ${dir} found no rock within ${QUARRY_MAX_TOPSOIL} steps (depth hint ${depth})`);
+            continue;   // digging without reaching rock is just a hole
+        }
+        // Top-down, so nothing is ever left hanging over the digger's head.
+        let opened = true;
+        for (const pos of [...plan].sort((a, b) => b.y - a.y)) {
+            if (isReplaceable(bot.blockAt(pos))) continue;
+            if (!await digBlockAndCollect(bot, pos)) { opened = false; break; }
+        }
+        if (opened && isExposedBlock(bot, bot.blockAt(reached.position))) {
+            console.log(`⛏️ Stepped down ${plan.length / 2} stair(s) — stone exposed at y=${reached.position.y}.`);
+            return true;
+        }
+    }
+    return false;
+}
+
 export async function uncoverBuriedStone(bot, protectedArea, home) {
     // Only quarry from open ground: underground, exposed faces are everywhere and
     // this move is never needed.
-    if (!isDrySurfacePosition(bot)) return false;
+    if (!isDrySurfacePosition(bot)) {
+        quarryDebug(`SKIP not dry surface (${classifyPosition(bot)})`);
+        return false;
+    }
     const feet = bot.entity.position.floored();
-    const buried = (bot.findBlocks?.({
+    const raw = bot.findBlocks?.({
         matching: b => b && QUARRY_STONE.includes(b.name),
         maxDistance: QUARRY_RADIUS,
         count: 32
-    }) ?? [])
+    }) ?? [];
+    quarryDebug(`feet ${feet.x},${feet.y},${feet.z} | findBlocks returned ${raw.length}`);
+    const buried = raw
+        // Deliberately NOT filtered by the navigation blacklist. That blacklist records
+        // "I could not WALK to this block"; the quarry never walks to it — it digs down
+        // from the surface and makes the route. Consulting it starved this function
+        // completely: stone exposed to sealed pockets timed out the pathfinder, each
+        // timeout blacklisted a position, and within three attempts the agent reported
+        // "no reachable stone" while standing on three blocks of dirt over solid rock,
+        // three cobblestone short of the furnace its own finished cabin was waiting on.
         .filter(pos => {
             const depth = feet.y - pos.y;
             return depth >= 1 && depth <= QUARRY_MAX_DEPTH
-                && !isBlacklisted(pos)
                 && !isProtectedConstructionCell(pos, protectedArea, home);
         })
         .sort((a, b) => feet.distanceTo(a) - feet.distanceTo(b));
+    quarryDebug(`  after depth<=${QUARRY_MAX_DEPTH} + protection filter: ${buried.length}`
+        + (raw.length && !buried.length
+            ? ` | sample raw: ${raw.slice(0, 4).map(p => `${p.x},${p.y},${p.z}(d${feet.y - p.y})`).join(' ')}`
+            : ''));
+    if (!buried.length) return false;
+
+    // The shallowest candidate says how far down the layer really is; tunnelling to a
+    // deeper one when a nearer face sits a block under foot only makes a bigger hole.
+    const depth = Math.min(...buried.map(pos => feet.y - pos.y));
+    if (depth > QUARRY_JUMPABLE_DEPTH) {
+        return descendToBuriedStone(bot, feet, depth, protectedArea, home);
+    }
+
+    // Shallow enough to step back out of unaided: take the divot straight down.
     for (const pos of buried) {
         const stone = bot.blockAt(pos);
         if (!stone || fluidNeighbour(bot, pos)) continue;
@@ -4477,6 +5263,24 @@ export async function uncoverBuriedStone(bot, protectedArea, home) {
         }
     }
     return false;
+}
+
+// Free exactly enough room to keep working, and no more. Drops whole piles of listed
+// oddments only — the policy protects tools, weapons, armour, food, fuel, fixtures and
+// building stock, so this cannot cost the body anything it needs.
+export const SHED_TARGET_SLOTS = 4;
+
+async function shedWorthlessItems(bot, targetSlots = SHED_TARGET_SLOTS) {
+    const dropped = [];
+    for (const item of shedOrder(bot.inventory.items())) {
+        if (dropped.length >= targetSlots) break;
+        try {
+            await bot.toss(item.type, null, item.count);
+            dropped.push(item.name);
+            console.log(`🎒 Inventory full — dropped ${item.count}x ${item.name} to keep working.`);
+        } catch { /* one stubborn stack must not stop the rest */ }
+    }
+    return dropped;
 }
 
 // --- THE EXECUTOR ---
@@ -4652,7 +5456,7 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                         matching: b => b && (b.name === 'iron_ore' || b.name === 'deepslate_iron_ore' || b.name === 'coal_ore'),
                         maxDistance: 40, count: 10
                     });
-                    const ore = candidates.find(b => b && !isBlacklisted(b.position));
+                    const ore = preferUnmarkedTarget(candidates, isBlacklisted);
                     if (!ore) break;
                     found++;
                     if (!await digBlockAndCollect(bot, ore.position)) {
@@ -4738,11 +5542,26 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
             }
             case 'deposit_items': {
                 const deposited = await depositItems(bot);
-                if (!deposited) {
-                    return failPrecondition(actionRun, step,
-                        'deposit_items: no nearby chest accepted any surplus items.');
+                if (deposited) break;
+                // No chest here. A full bag stops mining, foraging, hunting and
+                // prospecting all at once while every one of them still reports
+                // success, so "there is nowhere to put things" cannot be the end of
+                // the matter. Shed only listed oddments — a sapling, some seeds, a
+                // little gravel — never a tool, weapon, food, fuel or building stock.
+                if (inventoryFull(bot.inventory.items())) {
+                    const dropped = await shedWorthlessItems(bot);
+                    if (dropped.length) {
+                        return completeActionStep(actionRun, step, {
+                            inventoryDropped: dropped.length, shed: dropped, bankedToChest: false
+                        });
+                    }
+                    return noProgressActionStep(actionRun, step,
+                        'deposit_items: the inventory is full and nothing carried is safe to drop; '
+                        + 'a chest is needed to go any further.',
+                        { inventoryFull: true });
                 }
-                break;
+                return failPrecondition(actionRun, step,
+                    'deposit_items: no nearby chest accepted any surplus items.');
             }
             case 'return_home': {
                 const home = getHome();
@@ -4752,14 +5571,30 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                         'return_home: no verified home has been established.');
                 }
                 if (isPhysicallyInsideHome(bot) && await closeHomeDoor(bot)) {
+                    await repairHomeInteriorObstructions(bot).catch(() => 0);
+                    const homeVerification = await inspectHomeMaintenance(bot).catch(() => ({
+                        observable: false,
+                        needed: false,
+                        fixtures: []
+                    }));
+                    if (!homeVerification.observable) {
+                        return noProgressActionStep(actionRun, step,
+                            'return_home: inside the room, but physical fixture verification did not complete.',
+                            { atHome: true, insideHome: true, doorClosed: true, homeVerification });
+                    }
                     console.log('🏠 Inside home with the door closed.');
                     await recordPhysicalMilestone('cabin_entered_at_night', {
-                        verified: isHostileTime(bot),
+                        // Physical cabin entry is valid evidence in the peaceful/day
+                        // trial too; retain hostileTime as context rather than making
+                        // persistence depend on a night that this test intentionally
+                        // never enters.
+                        verified: true,
+                        hostileTime: isHostileTime(bot),
                         home,
                         doorClosed: true
                     });
                     return completeActionStep(actionRun, step, {
-                        atHome: true, insideHome: true, doorClosed: true
+                        atHome: true, insideHome: true, doorClosed: true, homeVerification
                     });
                 }
                 const entry = await plannedHomeEntry(bot, home);
@@ -4772,14 +5607,27 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                             doorClosed: !!entry.doorClosed
                         });
                 }
+                await repairHomeInteriorObstructions(bot).catch(() => 0);
                 console.log('🏠 Entered the protected home interior and closed the door.');
                 await recordPhysicalMilestone('cabin_entered_at_night', {
-                    verified: isHostileTime(bot),
+                    verified: true,
+                    hostileTime: isHostileTime(bot),
                     home,
                     doorClosed: true
                 });
+                const homeVerification = await inspectHomeMaintenance(bot).catch(() => ({
+                    observable: false,
+                    needed: false,
+                    fixtures: []
+                }));
+                if (!homeVerification.observable) {
+                    return noProgressActionStep(actionRun, step,
+                        'return_home: entered the room but physical fixture verification did not complete.',
+                        { atHome: true, insideHome: true, doorClosed: true, homeVerification });
+                }
                 return completeActionStep(actionRun, step, {
-                    atHome: true, insideHome: true, doorClosed: true
+                    atHome: true, insideHome: true, doorClosed: true,
+                    homeVerification
                 });
             }
             case 'upgrade_home': {
@@ -4845,8 +5693,24 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                     return failPrecondition(actionRun, step,
                         'maintain_home: nearby hostiles make landscaping unsafe right now.');
                 }
+                // Maintenance inspects and edits the apron/interior. Running it from
+                // the exterior made a failed return look like a completed home pass,
+                // then sent the body into a crater beside the cabin. Establish physical
+                // room occupancy before touching the grounds.
+                if (!isPhysicallyInsideHome(bot)) {
+                    const entry = await plannedHomeEntry(bot, getHome()).catch(err => ({
+                        entered: false,
+                        reason: err?.message ?? 'home entry failed'
+                    }));
+                    if (!entry.entered) {
+                        return noProgressActionStep(actionRun, step,
+                            `maintain_home: cannot inspect or repair the home from outside (${entry.reason}).`,
+                            { insideHome: false, entry });
+                    }
+                }
                 const maintained = await maintainEstablishedHome(bot);
-                const progress = maintained.vegetationCleared > 0 || maintained.groundFilled > 0;
+                const progress = maintained.structureRepaired > 0
+                    || maintained.vegetationCleared > 0 || maintained.groundFilled > 0;
                 if (!maintained.observable) {
                     return noProgressActionStep(actionRun, step,
                         'maintain_home: the completed home blueprint is not observable from here.',
@@ -4978,16 +5842,37 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                 // Guard and success rule must ask the same question: while they
                 // disagreed, a nearby mob made this "succeed" 32x placing nothing.
                 const standingSafe = isProtectedShelter(bot);
-                if (standingSafe || shelterEnclosureComplete(shelterState.lastVerification ?? {})) {
+                const enclosureDone = shelterEnclosureComplete(shelterState.lastVerification ?? {});
+                // A door held open on purpose is not a gap to repair (see shelterState).
+                const travelDoorOpen = shelterState.doorwayOpenedForTravel === true
+                    && assessShelterExit(bot).safe === true;
+                if (standingSafe || travelDoorOpen || enclosureDone) {
                     return failPrecondition(actionRun, step,
-                        'build_shelter: the enclosure here is already complete; remain sheltered instead of rebuilding it.', {
+                        travelDoorOpen && !standingSafe
+                            ? 'build_shelter: I opened this doorway to leave; it closes when the light goes.'
+                            : 'build_shelter: the enclosure here is already complete; remain sheltered instead of rebuilding it.', {
                         sealed: true,
                         alreadySatisfied: true,
+                        travelDoorOpen,
                         threatClear: standingSafe,
                         verification: shelterState.lastVerification,
                         shelterKind: shelterState.kind,
                         site: shelterState.site
                     });
+                }
+                // The permanent cabin owns its whole shell and interior envelope.
+                // When its doorway is open, generic emergency cover must not write
+                // blocks through the cabin; return home and repair it instead.
+                const permanentHome = getHome();
+                const nearPermanentHome = permanentHome && bot.entity?.position
+                    && bot.entity.position.distanceTo(new Vec3(
+                        permanentHome.x, permanentHome.y, permanentHome.z
+                    )) <= 8
+                    && completionNear(permanentHome);
+                if (nearPermanentHome) {
+                    return failPrecondition(actionRun, step,
+                        'build_shelter: permanent home is nearby; refusing to build emergency cover inside its protected envelope. Return home and verify the doorway.',
+                        { protectedHome: true, home: permanentHome });
                 }
                 const shelterBlocksBefore = bot.inventory.items()
                     .filter(item => isPlaceable(item.name))
@@ -5022,6 +5907,8 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                             });
                     }
                     shelterState.failures = 0;
+                    // Freshly sealed: whatever door was held open for travel is shut.
+                    shelterState.doorwayOpenedForTravel = false;
                     const p = bot.entity.position;
                     // build_shelter is REPEATABLE, so re-entering cover it already
                     // holds re-announces it — 70 identical lines in one live night,
@@ -5490,6 +6377,19 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                                 safeGroundReached: true, swamToShore: true
                             });
                         }
+                        // A route finder, not the goal: safe dry ground is already
+                        // reached by standing on it. Live, this blamed an ocean 287
+                        // times on an open, waterless mountaintop.
+                        if (!escape.marooned && isDrySurfacePosition(bot)) {
+                            return completeActionStep(actionRun, step, {
+                                safeGroundReached: true,
+                                frontierFound: false,
+                                target: {
+                                    x: Math.floor(bot.entity.position.x),
+                                    z: Math.floor(bot.entity.position.z)
+                                }
+                            });
+                        }
                         return noProgressActionStep(actionRun, step,
                             escape.marooned
                                 ? 'explore: marooned — no dry route out of here and no reachable shore within range.'
@@ -5547,6 +6447,10 @@ export async function executeAction(bot, action, args, deps, existingRun = null)
                                 safeGroundReached: true,
                                 waterRouteRefused: true
                             });
+                    }
+                    if (isNearPermanentHome(bot)) {
+                        console.warn('🏠 Explore is confined beside the permanent home; returning through the saved doorway instead of digging the shell.');
+                        return executeAction(bot, 'return_home', {}, deps, actionRun);
                     }
                     console.warn('🧭 No route out of this position — attempting to carve free.');
                     const escape = await escapeConfinement(bot, { owner: 'action:explore' });

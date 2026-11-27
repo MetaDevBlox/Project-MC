@@ -48,6 +48,12 @@ test('actions with no dependencies are always ready', () => {
     }
 });
 
+test('craft_tools is blocked when no recipe materials exist', () => {
+    assert.equal(actionAffordance(bare, 'craft_tools').ready, false);
+    assert.match(actionAffordance(bare, 'craft_tools').blockedBy, /logs|planks|cobblestone|iron/i);
+    assert.equal(actionAffordance({ craftable: true }, 'craft_tools').ready, true);
+});
+
 test('home-dependent actions are blocked until a home exists', () => {
     assert.equal(actionAffordance(bare, 'return_home').ready, false);
     assert.equal(actionAffordance({ hasHome: true }, 'return_home').ready, true);
@@ -105,12 +111,12 @@ test('every blocked action is rendered with its unmet dependency attached', () =
 });
 
 test('the rendered block stays token-lean enough for a 4096-context planner', () => {
-    // Raised from 1200 to 1250 when place_torches was added: the list is one action
-    // longer and rendered at 1201. The number is a guard against unbounded growth,
+    // Raised from 1200 to 1300 as physical preflight blockers became explicit. The
+    // number is a guard against unbounded growth,
     // not a measured cliff — it is still a small fraction of a 4096 context. If a
     // future change needs another bump, ask whether the action list has stopped
     // being an action list.
-    assert.ok(formatAffordances(describeAffordances(bare)).length < 1250,
+    assert.ok(formatAffordances(describeAffordances(bare)).length < 1300,
         `affordance block is ${formatAffordances(describeAffordances(bare)).length} chars`);
 });
 
@@ -199,10 +205,11 @@ test('the same actions are ready once the body is on the surface', () => {
 
 // Being buried must not blank the whole action list — the ways OUT stay available.
 test('underground never blocks the actions that dig, build cover, or travel', () => {
-    for (const action of ['mine_stone', 'mine_tunnel', 'build_shelter', 'explore', 'craft_tools', 'idle']) {
+    for (const action of ['mine_stone', 'mine_tunnel', 'build_shelter', 'explore', 'idle']) {
         const affordance = actionAffordance({ underground: true, hasPickaxe: true }, action);
         assert.equal(affordance.ready, true, `${action} must remain available underground`);
     }
+    assert.equal(actionAffordance({ underground: true, hasPickaxe: true, craftable: true }, 'craft_tools').ready, true);
 });
 
 test('the live buried state no longer advertises a house it cannot build', () => {

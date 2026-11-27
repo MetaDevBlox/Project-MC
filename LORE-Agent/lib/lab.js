@@ -13,8 +13,9 @@ import { allGreen } from './drives.js';
 import { isHostileTime } from './telemetry.js';
 import { isSealedIn } from './actions.js';
 import { getLastDeath } from './stats.js';
+import { DATA_DIR } from './runtime-paths.js';
 
-const LAB_FILE = path.join(process.cwd(), 'memory', '.lab.json');
+const LAB_FILE = path.join(DATA_DIR, '.lab.json');
 const MAX_TRIALS = 3;
 const MAX_AGE_DAYS = 2;
 
@@ -117,7 +118,7 @@ export async function dawnReview(bot, ctx, today) {
 async function propose(ctx, today) {
     const skills = await listSkills();
     const lastDeath = getLastDeath();
-    const memDir = path.join(process.cwd(), 'memory');
+    const memDir = DATA_DIR;
     const pastExperiments = (await fs.readdir(memDir).catch(() => []))
         .filter(f => f.startsWith('experiment_') && f.endsWith('.md'))
         .map(f => f.slice('experiment_'.length, -'.md'.length));
@@ -208,7 +209,7 @@ Adopt only if the experiment measurably beats the baseline. Reply as JSON.`,
         if (lab.kind === 'skill_rewrite') await restoreLatestBackup(lab.name);
         else await deleteSkill(lab.name);
     }
-    await fs.writeFile(path.join(process.cwd(), 'memory', `experiment_${lab.name}.md`),
+    await fs.writeFile(path.join(DATA_DIR, `experiment_${lab.name}.md`),
         `## 🧪 Experiment: ${lab.name} (${final})\nHypothesis: ${lab.hypothesis}\nTrials: ${trials}\n`
         + `Baseline (${lab.baselineAction}): ${ledger.formatStats(lab.baseline)}\n`
         + `Results: ${ledger.formatStats(stats)}\nWhy: ${reason}`).catch(() => {});

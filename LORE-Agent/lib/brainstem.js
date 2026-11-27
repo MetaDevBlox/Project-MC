@@ -14,7 +14,7 @@ import {
 import {
     fleePoint, isPlaceable, invItem, equipBestWeapon,
     handLock, fluidNeighbour, isProtectedShelter, motorState,
-    canHarvestBlock, isGravityBlockName
+    canHarvestBlock, isGravityBlockName, isNearPermanentHome
 } from './actions.js';
 import {
     isNightHoldActive, incrementControlMetric,
@@ -28,6 +28,11 @@ export const MS_PER_TICK = 50;     // Minecraft tick length
 export const STUCK_DELTA = 0.5;    // blocks; displacement at or under this counts as stuck
 export const STUCK_WINDOW_MS = 2000;
 export const STUCK_MIN_MOVEMENT_COMMANDS = 6;
+// A sub-navigation (walking to a furnace, goto-block while digging) legitimately runs
+// longer than a body-owned move, so it gets a far longer rope — but not an infinite
+// one. Live: 884 commanded moves to a furnace with zero displacement, never once
+// examined, because a foreign owner used to end the evaluation outright.
+export const STUCK_MIN_MOVEMENT_COMMANDS_FOREIGN = 60;
 export const STUCK_DESTINATION_DELTA = 1.5;
 
 export function evaluateUnstickEvidence({
@@ -41,12 +46,12 @@ export function evaluateUnstickEvidence({
         positionDelta, movementCommands: navigation?.movementCommands ?? 0,
         pathStatus: navigation?.pathStatus ?? 'none',
         graceActive: !!navigation && now < (navigation.graceUntil ?? 0),
+        foreignOwner: !!navigation && navigation.owner !== `body:${action}`,
         declaredStuck: false, reason: ''
     };
     const reject = reason => ({ ...base, reason });
     if (!action || action === 'idle') return reject('no_movement_action');
     if (!navigation) return reject('no_navigation_owner');
-    if (navigation.owner !== `body:${action}`) return reject('different_navigation_owner');
     if (!navigation.destination) return reject('no_destination');
     const p = activity.position;
     if (p && Number.isFinite(navigation.destination.x) && Number.isFinite(navigation.destination.z)
@@ -65,7 +70,9 @@ export function evaluateUnstickEvidence({
     const excluded = exclusions.find(([, active]) => active);
     if (excluded) return reject(`activity_${excluded[0]}`);
     if (Math.abs(verticalDelta) > STUCK_DELTA) return reject('vertical_progress');
-    if ((navigation.movementCommands ?? 0) < STUCK_MIN_MOVEMENT_COMMANDS) {
+    const minCommands = base.foreignOwner
+        ? STUCK_MIN_MOVEMENT_COMMANDS_FOREIGN : STUCK_MIN_MOVEMENT_COMMANDS;
+    if ((navigation.movementCommands ?? 0) < minCommands) {
         return reject('movement_commands_below_threshold');
     }
     if (positionDelta > STUCK_DELTA) return reject('position_progress');
@@ -355,6 +362,23 @@ export function startBrainstem(bot, mind) {
             stuck.reset();
             return;
         }
+        // return_home has its own doorway-specific recovery: once the route
+        // reaches the apron, the action opens the door and performs a bounded
+        // physical crossing.  A generic reverse reflex is counterproductive here
+        // because it can pull the body sideways off the entrance before that
+        // recovery gets control. Other long-horizon actions retain normal unstick.
+        if (action === 'return_home') {
+            stuck.reset();
+            return;
+        }
+        // A home entry has a deliberately bounded, facing-controlled crossing
+        // after the pathfinder opens the door.  The unstick reflex must not start
+        // a reverse route in the middle of that crossing or it will take control
+        // of the same movement keys and strand the body on the threshold.
+        if (bot.__loreHomeCrossing) {
+            stuck.reset();
+            return;
+        }
         const p = bot.entity.position;
         const now = Date.now();
         const movement = stuck.sample([p.x, p.y, p.z], now);
@@ -395,6 +419,9 @@ export function startBrainstem(bot, mind) {
         console.warn(`🔓 UNSTICK reflex: PHYSICALLY_STUCK during ${action} — breaking free.`);
         try {
             interruptNavigation(bot, { requester: 'brainstem:unstick', priority: NAV_PRIORITY.UNSTICK, reason: 'physical deadlock' });
+            // A bounded home crossing may have claimed the body after this tick
+            // declared it stuck. Yield before issuing reverse/jump controls.
+            if (bot.__loreHomeCrossing) return;
             // 1. Reverse 1.5 blocks to clear the wedge.
             if (gasping || !bot.entity) return;   // gasp took over — bow out
             const back = reverseVector([p.x, p.y, p.z], bot.entity.yaw, 1.5);
@@ -407,6 +434,7 @@ export function startBrainstem(bot, mind) {
             // withTimeout doesn't cancel the underlying goto — a timed-out reverse would
             // otherwise keep driving the body through the jump pulse and mining below.
             interruptNavigation(bot, { requester: 'brainstem:unstick', priority: NAV_PRIORITY.UNSTICK, reason: 'reverse finished' });
+            if (bot.__loreHomeCrossing) return;
             // 2. Jump + raycast for a blocking solid ahead.
             if (gasping || !bot.entity) return;   // gasp took over — bow out
             try {
@@ -431,6 +459,10 @@ export function startBrainstem(bot, mind) {
             const recoveredDistance = Math.hypot(
                 after.x - pinnedAt.x, after.y - pinnedAt.y, after.z - pinnedAt.z);
             if (recoveredDistance <= STUCK_DELTA) {
+                if (isNearPermanentHome(bot)) {
+                    console.warn('🏠 UNSTICK: refusing generic carving beside the permanent home; use the saved doorway.');
+                    return;
+                }
                 console.warn('🔓 UNSTICK: still pinned after reverse, jump, and mining — carving out.');
                 const escape = await escapeConfinement(bot, { owner: 'brainstem:unstick' });
                 console.warn(escape.freed

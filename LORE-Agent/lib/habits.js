@@ -7,8 +7,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJSON } from './util.js';
+import { DATA_DIR } from './runtime-paths.js';
 
-const HABITS_FILE = path.join(process.cwd(), 'memory', '.habits.json');
+const HABITS_FILE = path.join(DATA_DIR, '.habits.json');
 const MIN_TRIES = 3;
 const MIN_WIN_RATE = 0.7;
 
@@ -137,4 +138,3 @@ export function formatTrackRecord(sig, data = habits) {
     });
     return `--- WHAT HAS ACTUALLY WORKED FOR YOU IN THIS EXACT SITUATION ---\n${lines.join('\n')}`;
 }
-

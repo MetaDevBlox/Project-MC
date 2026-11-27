@@ -7,8 +7,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import ollama from 'ollama';
 import { atomicWriteJSON } from './util.js';
+import { DATA_DIR } from './runtime-paths.js';
 
-const MEMORY_DIR = path.join(process.cwd(), 'memory');
+const MEMORY_DIR = DATA_DIR;
 const EMBED_MODEL = 'nomic-embed-text';
 export const EMBED_CACHE = path.join(MEMORY_DIR, '.embeddings.json');
 const WORLD_ID_FILE = path.join(MEMORY_DIR, '.world-id');

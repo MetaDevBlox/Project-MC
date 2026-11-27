@@ -20,6 +20,7 @@ const SOURCE_EXPECTATIONS = [
     ['self-preservation:food', INTENT_PRIORITY.SURVIVAL_SPINE],
     ['survival_spine', INTENT_PRIORITY.SURVIVAL_SPINE],
     ['night_hold', INTENT_PRIORITY.NIGHT_HOLD],
+    ['inventory_safety', INTENT_PRIORITY.INVENTORY_SAFETY],
     ['site_establishment', INTENT_PRIORITY.SITE_ESTABLISHMENT],
     ['model', INTENT_PRIORITY.MODEL],
     ['brainstem:gasp', INTENT_PRIORITY.DROWNING]
@@ -55,4 +56,10 @@ test('setIntent documents that source is the authority (wiring)', async () => {
         src.indexOf('function setIntent(') + 1200);
     assert.match(body, /intentPriorityFor\(action, source\)/,
         'priority must be derived where it cannot be contradicted');
+});
+
+test('inventory safety outranks model work but not committed construction', () => {
+    assert.ok(INTENT_PRIORITY.INVENTORY_SAFETY > INTENT_PRIORITY.MODEL);
+    assert.ok(INTENT_PRIORITY.INVENTORY_SAFETY < INTENT_PRIORITY.COMMITTED_CONSTRUCTION);
+    assert.ok(INTENT_PRIORITY.INVENTORY_SAFETY < INTENT_PRIORITY.NIGHT_HOLD);
 });

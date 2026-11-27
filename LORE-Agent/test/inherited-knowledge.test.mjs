@@ -31,9 +31,12 @@ test('retrieval selects relevant priors without injecting the whole encyclopedia
 });
 
 test('capability boundaries distinguish embodied actions from known possibilities', () => {
+    // Limit raised from 4 as the knowledge base grew: "house" now also matches the
+    // home-finishing and storage topics, which legitimately outrank redstone for this
+    // query. What is under test is the LABELLING of embodied vs possible, not ranking.
     const text = formatInheritedKnowledge('redstone house shelter', {
         availableActions: ['design_blueprint', 'build_blueprint', 'deposit_items'],
-        limit: 4
+        limit: 6
     });
     assert.match(text, /minecraft-java-1\.20\.1/);
     assert.match(text, /shelter-and-settlement; EMBODIED NOW/);

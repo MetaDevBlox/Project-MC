@@ -49,3 +49,16 @@ test('structured deathCount preserves the real total when unsafe prose memories 
     assert.deepEqual(result.checks.survivedFirstNight.value, { day: 1, deaths: 4 });
     assert.equal(result.checks.survivedFirstNight.pass, false);
 });
+
+test('current structured construction completion is accepted as physical home proof', () => {
+    const result = evaluateFirstNightTrial({
+        difficulty: 'normal', matrix: MATRIX,
+        stats: { lastDeathDay: null, home: { x: 31, y: 78, z: 2 } },
+        memoryFiles: [],
+        buildsite: {
+            completions: [{ name: 'starter_cabin', lifecycle: 'complete', placed: 80, total: 80 }]
+        },
+        decisions: Array.from({ length: 20 }, () => ({ resolution: 'resolved' }))
+    });
+    assert.equal(result.checks.verifiedHome.pass, true);
+});

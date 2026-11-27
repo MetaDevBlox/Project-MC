@@ -22,6 +22,49 @@ export const KNOWLEDGE_TOPICS = Object.freeze([
         text: 'A usable home needs a stable floor, enclosed walls, a roof, a clear two-block entrance, navigable interior, and storage/work space. Chests preserve stored resources through death. A crafting table, furnace, chest, and eventually a bed turn cover into a working settlement.'
     },
     {
+        id: 'finishing-and-returning-home',
+        keywords: ['home', 'return', 'finish', 'unfinished', 'door', 'torch', 'chest',
+            'base', 'far', 'trip', 'stash', 'settle'],
+        actions: ['return_home', 'deposit_items', 'maintain_home', 'place_torches', 'build_blueprint'],
+        text: 'A built shell is not a finished home. A home is finished when it has a '
+            + 'DOOR I can close behind me, LIGHT inside and around it so nothing spawns '
+            + 'at my doorstep, a CHEST so my things survive my death, and a BED so I can '
+            + 'skip the night and reset where I respawn. Walls alone are just a box. '
+            + 'It is worth walking a long way back to finish those, because each one '
+            + 'permanently removes a whole category of risk, and because everything I '
+            + 'carry is lost if something kills me out in the world. When I am far away '
+            + 'and my pack is heavy with things the house needs — torches, doors, wool, '
+            + 'surplus ore — that is the moment a trip home pays for itself twice: I '
+            + 'finish the house AND I stop carrying what I cannot use. A good rhythm is '
+            + 'to go out, gather until the pack is heavy, come back, stash and improve, '
+            + 'then go out again further and better equipped. Wandering ever outward '
+            + 'without returning means everything gathered stays at risk and the base '
+            + 'never grows. My status line tells me what my home still needs and how far '
+            + 'away it is even when I cannot see it — that is worth acting on.'
+    },
+    {
+        id: 'storage-and-carrying',
+        keywords: ['chest', 'storage', 'store', 'deposit', 'inventory', 'full', 'carry',
+            'bank', 'sort', 'organise', 'organize', 'surplus', 'drop'],
+        actions: ['deposit_items', 'return_home', 'craft_tools', 'build_blueprint'],
+        text: 'I carry 36 slots and no more. A full inventory silently stops EVERYTHING '
+            + 'that picks things up — mining, foraging, hunting, and grabbing ore in '
+            + 'passing all keep running while nothing can enter the bag, so a full bag is '
+            + 'not a small problem, it is the end of gathering until I make room. '
+            + 'Experienced players solve this with several chests near home, each holding '
+            + 'one kind of thing: a chest for cobblestone and stone, one for logs and '
+            + 'planks, one for ores and valuables like iron, gold, diamond, redstone and '
+            + 'obsidian, one for food. Sorting that way means I can find something later '
+            + 'instead of digging through a jumble. Crafted from eight planks; two chests '
+            + 'placed side by side become one double chest. What I keep on me is the '
+            + 'working set: my pickaxe, axe, shovel and sword, some torches, blocks to '
+            + 'build with, and ALWAYS food — never bank all my food and never drop a tool. '
+            + 'Bulk and rarities belong in the boxes. If I am far from any chest and truly '
+            + 'full, I can drop something genuinely cheap — a sapling, seeds, spare dirt or '
+            + 'gravel — but that is a last resort, and it is better to plan a trip home '
+            + 'before it comes to that. Chests also survive my death, which my pockets do not.'
+    },
+    {
         id: 'light-and-mob-spawning',
         keywords: ['light', 'dark', 'darkness', 'torch', 'lantern', 'spawn', 'mob', 'mine',
             'tunnel', 'cave', 'lit', 'safe', 'protect'],
@@ -39,7 +82,17 @@ export const KNOWLEDGE_TOPICS = Object.freeze([
         id: 'materials-and-tools',
         keywords: ['wood', 'stone', 'iron', 'diamond', 'netherite', 'tool', 'pickaxe', 'axe', 'shovel', 'ore', 'mine'],
         actions: ['gather_wood', 'craft_tools', 'mine_stone', 'mine_iron'],
-        text: 'Logs become planks; planks enable sticks, tables, chests, and wooden tools. Pickaxe tiers gate mining: wooden tools reach stone, stone reaches iron, iron reaches diamond, and diamond equipment can be upgraded with netherite. Tools have durability and the correct tool greatly changes speed and drops.'
+        text: 'Logs become planks; planks enable sticks, tables, chests, and wooden tools. '
+            + 'Pickaxe tiers gate mining: wooden tools reach stone, stone reaches iron, iron '
+            + 'reaches diamond, and diamond equipment can be upgraded with netherite. Each '
+            + 'material has a tool that is several times faster than bare hands: PICKAXE for '
+            + 'stone, ore, and cobblestone; AXE for logs, planks, and other wooden blocks; '
+            + 'SHOVEL for dirt, grass, sand, gravel, clay, and snow; SHEARS for leaves and wool. '
+            + 'Speed is not the only reason. Stone and ore broken WITHOUT a pickaxe in hand drop '
+            + 'nothing whatsoever — the block is destroyed and the material is lost — so mining '
+            + 'rock barehanded is not slow progress, it is no progress. Wood and dirt do drop '
+            + 'barehanded, just far more slowly. Carrying the right tool is not enough; it has to '
+            + 'be the one actually held when the block breaks. Tools also wear out with use.'
     },
     {
         id: 'crafting-and-smelting',

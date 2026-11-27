@@ -86,7 +86,10 @@ test('building succeeds on structure; being safe still needs the threat clear (w
 test('a finished enclosure is not rebuilt just because a mob is nearby', async () => {
     const src = await fs.readFile(new URL('../lib/actions.js', import.meta.url), 'utf8');
     const caseStart = src.indexOf("case 'build_shelter': {");
-    const guard = src.slice(caseStart, caseStart + 1400);
+    // Widened from 1400 when the guard gained its third condition (travelDoorOpen — a
+    // doorway opened deliberately for travel is not a gap to repair). The invariant is
+    // unchanged: both of the checks below must live in the guard, not just near it.
+    const guard = src.slice(caseStart, caseStart + 1800);
 
     assert.match(guard, /shelterEnclosureComplete\(/,
         'the rebuild guard must ask the same question the success rule answers');

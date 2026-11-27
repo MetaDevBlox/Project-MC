@@ -14,13 +14,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getPerson, commitmentsOf } from './people.js';
 import { trustOf, trustLabel, isBetrayed } from './trust.js';
+import { BASE_DIR, DATA_DIR } from './runtime-paths.js';
 
 export const CHAT_CONTEXT_BUDGET = 700;   // load-bearing: the 3B runs a 4096 context
 
 const LOG_MARKER = '## Day ';
-let playersDir = path.join(process.cwd(), 'memory', 'players');
+let playersDir = path.join(DATA_DIR, 'players');
 
-export async function initPlayerMemory(baseDir = process.cwd()) {
+export async function initPlayerMemory(baseDir = BASE_DIR) {
     playersDir = path.join(baseDir, 'memory', 'players');
     await fs.mkdir(playersDir, { recursive: true }).catch(() => {});
 }

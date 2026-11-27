@@ -39,7 +39,9 @@ const planner = await fs.readFile(new URL('../lib/planner.js', import.meta.url),
 test('build_shelter reports satisfaction when it is already in cover', () => {
     const start = actions.indexOf("case 'build_shelter':");
     assert.ok(start > -1, 'the case must exist');
-    const block = actions.slice(start, start + 1200);
+    // Widened from 1200 when the guard gained its third condition (travelDoorOpen).
+    // The invariant is unchanged: the refusal must still report alreadySatisfied.
+    const block = actions.slice(start, start + 1800);
     assert.match(block, /alreadySatisfied/,
         'standing in finished cover must be distinguishable from having just built it');
 });

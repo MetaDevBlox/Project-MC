@@ -29,7 +29,17 @@ test('the supply gate supports role-specific materials instead of one pinned wal
 
 // A furnace recipe is not a wall. A mixed-material house still needs real
 // cobblestone for this fixture.
+//
+// The guard moved out of buildHouse into the pure furnishingDependency() so its ORDER
+// could be tested — a torch check that ran before the furnace existed was a circular
+// dependency that starved the door, the chest and setHome behind it. The invariant is
+// unchanged and is asserted behaviourally in furnishing-order.test.mjs; this keeps the
+// structural check pointed at wherever the decision actually lives.
+const furnishingDependency = actions.slice(
+    actions.indexOf('export function furnishingDependency'),
+    actions.indexOf('async function processMaterials'));
+
 test('the furnishing branch still requires real cobblestone for a furnace', () => {
-    assert.match(buildHouse, /missingFixtures\.includes\('furnace'\)[\s\S]{0,80}cobblestone/,
+    assert.match(furnishingDependency, /missingFixtures\.includes\('furnace'\)[\s\S]{0,120}cobblestone/,
         'a dirt house still needs eight cobblestone to smelt anything');
 });

@@ -4,15 +4,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJSON } from './util.js';
+import { DATA_DIR, BASE_DIR } from './runtime-paths.js';
 
-let memoryDir = path.join(process.cwd(), 'memory');
+let memoryDir = DATA_DIR;
 const summaryFile = () => path.join(memoryDir, '.ledger-summary.json');
 
 let summary = {};      // action -> { tries, productive, totalMs, totalYield, totalDamage, deaths }
 let lastAction = null; // most recent recorded action, for death attribution
 let currentDay = 0;
 
-export async function initLedger(baseDir = process.cwd()) {
+export async function initLedger(baseDir = BASE_DIR) {
     memoryDir = path.join(baseDir, 'memory');
     summary = {};
     lastAction = null;

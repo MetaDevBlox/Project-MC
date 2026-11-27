@@ -19,8 +19,9 @@ import { isPlaceable } from './actions.js';
 import { hasPlaceType, knownPlaces } from './places.js';
 import { hasBuilt } from './architecture.js';
 import { logBreakthrough } from './memory.js';
+import { BASE_DIR, DATA_DIR } from './runtime-paths.js';
 
-let projectsFile = path.join(process.cwd(), 'memory', '.projects.json');
+let projectsFile = path.join(DATA_DIR, '.projects.json');
 let state = { active: null, completed: [], abandoned: [] };
 
 export const MILESTONES_MIN = 2;
@@ -29,7 +30,7 @@ const COMPLETED_CAP = 12;
 const ABANDONED_CAP = 8;
 const TITLE_MAX = 60, WHY_MAX = 100, STEP_MAX = 70, REASON_MAX = 80;
 
-export async function initProjects(baseDir = process.cwd()) {
+export async function initProjects(baseDir = BASE_DIR) {
     projectsFile = path.join(baseDir, 'memory', '.projects.json');
     state = { active: null, completed: [], abandoned: [] };
     await fs.mkdir(path.dirname(projectsFile), { recursive: true }).catch(() => {});

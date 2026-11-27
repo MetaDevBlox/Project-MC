@@ -5,15 +5,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJSON } from './util.js';
+import { DATA_DIR, BASE_DIR } from './runtime-paths.js';
 
-let memoryDir = path.join(process.cwd(), 'memory');
+let memoryDir = DATA_DIR;
 let state = { milestones: {}, events: [] };
 let nightEpisode = null;
 let shelteredAtDusk = false;
 
 const file = () => path.join(memoryDir, '.survival-milestones.json');
 
-export async function initSurvivalMilestones(baseDir = process.cwd()) {
+export async function initSurvivalMilestones(baseDir = BASE_DIR) {
     memoryDir = path.join(baseDir, 'memory');
     state = { milestones: {}, events: [] };
     nightEpisode = null;

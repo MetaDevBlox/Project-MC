@@ -12,14 +12,16 @@ import {
     VALID_ACTIONS, executeAction, isSealedIn, isProtectedShelter, needsSurfaceRecovery, isPlaceable, invItem, invCount, isBlacklisted, shelterState,
     buildSkillContext, edibleCount, CONSTRUCTION_BATCH_BLOCKS, isDroppedItemEntity, isEdibleDropEntity, isEligibleFoodPreyNow,
     woodStarved,
-    homeEntranceSecure, inspectHomeMaintenance, isSecureInsideHome,
+    homeEntranceSecure, inspectHomeMaintenance, isSecureInsideHome, isPhysicallyInsideHome,
+    isNearPermanentHome,
     selectProcessableMaterial, hasFurnaceFuel, bedRecipeFor,
     excludeFrontierCells
 } from './actions.js';
 import { isHostileTime, nearestHostile } from './telemetry.js';
 import { status, pushMonologue } from './status.js';
 import {
-    getHome, getLastDeath, clearLastDeath, getTemporaryShelter, getDeathCount
+    getHome, getLastDeath, clearLastDeath, getTemporaryShelter, getDeathCount,
+    getHomeOutstanding
 } from './stats.js';
 import { situationSignature, getHabit, recordOutcome, recordDeathOutcome, formatTrackRecord, HABITABLE } from './habits.js';
 import * as ledger from './ledger.js';
@@ -32,12 +34,13 @@ import { formatProjectPrompt, dawnProjectReview } from './projects.js';
 import { observeNightShelter, recordPhysicalMilestone } from './survival-milestones.js';
 import { formatPlacesPrompt } from './places.js';
 import { recordDecision, resolveDecision, cancelDecision } from './flight-recorder.js';
+import { DATA_DIR } from './runtime-paths.js';
 import {
     formatPeopleLine, formatStandingOffers, verifyCommitmentsNear, verifiedHomeOffer
 } from './people.js';
 import {
     siteState, listBlueprints, isProvisionalHome, completionNear, siteEvidenceArea,
-    buildStatusLine
+    buildStatusLine, homeStatusLine
 } from './architecture.js';
 import { isProperMaterial, buildableStock } from './materials.js';
 import { FORAGE_SOURCES, FORAGE_RADIUS, ripeForageBlocks } from './forage.js';
@@ -60,11 +63,12 @@ import {
 import { foodPolicy } from './food-policy.js';
 import { createProgressMonitor } from './progress-monitor.js';
 import { formatInfrastructurePrompt } from './infrastructure.js';
-import { describeAffordances, formatAffordances, affordanceStateFromBot } from './affordances.js';
+import { describeAffordances, formatAffordances, affordanceStateFromBot, actionAffordance } from './affordances.js';
 import { validateActionObjective } from './action-compatibility.js';
 import { worstToolCondition, formatToolCondition } from './tool-durability.js';
 import { formatTrailPrompt } from './trail.js';
 import { createOutcomeLog } from './recent-outcomes.js';
+import { createProgressionMemory } from './progression.js';
 import {
     ACTION_STATUS, inventorySnapshot, inventoryDeltas, gainedMatching,
     positionDelta, vitalSnapshot, vitalDeltas, entitySnapshot, entityDeltas,
@@ -861,7 +865,7 @@ async function writeDawnJournal(bot, systemPrompt) {
     if (!entry?.trim()) return;
     const filename = await logJournal(`## 📓 Journal — day ${Math.floor((bot.time?.age ?? 0) / 24000)}\n${entry.trim()}`);
     try {
-        const memDir = path.join(process.cwd(), 'memory');
+        const memDir = DATA_DIR;
         await appendMatrix(path.join(memDir, filename), memDir, buildMatrix(bot, status.currentGoal));
     } catch (err) {
         console.log('🧭 Telemetry Matrix write failed:', err.message);
@@ -935,6 +939,11 @@ export function startPlanner(bot, deps) {
     const progressMonitor = createProgressMonitor();
     // Deduped so the line marks transitions, not every cycle.
     let lastBuildStatus = null;
+    let lastHomeStatus = null;
+    // How long the mind has been proposing something the world keeps refusing. Without
+    // this the same refused plan returns every nine seconds forever and the body never
+    // leaves idle — thirty-seven minutes of it, with an empty ledger to show for it.
+    const refusedPlans = createProgressionMemory();
     const foodSearch = createFoodSearchNavigator({
         blockedSectors: failedFoodSectors(),
         onReject: rejected => recordFailedFoodSector(rejected),
@@ -1563,10 +1572,14 @@ export function startPlanner(bot, deps) {
                     || isNightHoldActive()
             })) {
                 console.warn(`🧭 ${IMMOBILITY_LIMIT} actions in a row with no movement — the body is going nowhere; carving free.`);
-                const escape = await escapeConfinement(bot, { owner: 'planner:immobility' });
-                console.warn(escape.freed
-                    ? `🧭 Freed — moved ${escape.distance.toFixed(1)} blocks.`
-                    : '🧭 Could not carve free; this position may be genuinely sealed.');
+                if (isNearPermanentHome(bot)) {
+                    console.warn('🏠 Planner immobility recovery is suppressed beside the permanent home; the next decision must use its doorway.');
+                } else {
+                    const escape = await escapeConfinement(bot, { owner: 'planner:immobility' });
+                    console.warn(escape.freed
+                        ? `🧭 Freed — moved ${escape.distance.toFixed(1)} blocks.`
+                        : '🧭 Could not carve free; this position may be genuinely sealed.');
+                }
             }
 
             const outcomeStillCurrent = shouldRecordOutcome(intent.version, v);
@@ -1889,7 +1902,7 @@ export function startPlanner(bot, deps) {
 
                     // Stagnation guard: compare today's matrix to yesterday's.
                     try {
-                        const memDir = path.join(process.cwd(), 'memory');
+                        const memDir = DATA_DIR;
                         const curr = await readLatestMatrix(memDir);
                         if (curr && lastMatrix && curr.day !== lastMatrix.day && shouldFlush(lastMatrix, curr)) {
                             console.warn('🧹 Stagnation detected (>=85% spatial+inventory over 2 days) — flushing stale context.');
@@ -1913,6 +1926,7 @@ export function startPlanner(bot, deps) {
                     : null;
                 const homeSecureNow = homeEntranceSecure(bot);
                 const insideHomeNow = !!(homeSecureNow && isSecureInsideHome(bot));
+                const homeInteriorPresentNow = !!isPhysicallyInsideHome(bot);
                 const shelteredNow = isProtectedShelter(bot)
                     || insideHomeNow;
                 const daylightSafe = !nightNow && !nearestHostile(bot, 8);
@@ -2051,6 +2065,11 @@ export function startPlanner(bot, deps) {
                 const deathWorthRecovering = !!(recentDeath?.items?.length
                     && (recentDeath.recoveryRestored === true || deathAgeMs <= 4 * 60 * 1000));
                 const localThreat = nearestHostile(bot, 10);
+                // Snapshot this before inspectHomeMaintenance: an interior probe can
+                // legitimately persist [] during the same cycle, but that must not
+                // erase the already-required return_home pass before the directive
+                // is chosen (especially after a restart in the cabin).
+                const homeVerificationNeededNow = getHomeOutstanding() == null;
                 let homeMaintenanceNeeded = false;
                 if (homeForSafety && !nightNow && homeDistanceNow <= 20 && !localThreat) {
                     const maintenance = await inspectHomeMaintenance(bot).catch(() => null);
@@ -2178,6 +2197,18 @@ export function startPlanner(bot, deps) {
                     lastBuildStatus = buildStatus;
                     console.log(buildStatus);
                 }
+                // The build being finished is not the house being finished. Fixtures
+                // are only observable within ~20 blocks, so this is the one way a body
+                // far from home can know it still owes it a chest or a light.
+                const homeStatus = homeStatusLine({
+                    home: getHome(),
+                    outstanding: getHomeOutstanding(),
+                    position: bot.entity?.position ?? null
+                });
+                if (homeStatus && homeStatus !== lastHomeStatus) {
+                    lastHomeStatus = homeStatus;
+                    console.log(homeStatus);
+                }
                 const directive = survivalDirective({
                     hasHome: !!getHome(),
                     hasConstructionSite: !!constructionSite.blueprint,
@@ -2197,6 +2228,7 @@ export function startPlanner(bot, deps) {
                     night: nightNow,
                     sheltered: shelteredNow,
                     insideHome: insideHomeNow,
+                    homeInteriorPresent: homeInteriorPresentNow,
                     hasBed: hasBedNow,
                     bedReady: bedCarriedNow || bedNearHomeNow,
                     canCraftBed: canCraftBedNow,
@@ -2216,6 +2248,7 @@ export function startPlanner(bot, deps) {
                     mineCoolingDown: mineCircuit.isOpen(),
                     homeDistance: homeDistanceNow,
                     homeSecure: homeSecureNow,
+                    homeVerificationNeeded: homeVerificationNeededNow,
                     homeMaintenanceNeeded,
                     canSecureHome: !!invItem(bot, item => item.name.endsWith('_door') && item.name !== 'iron_door')
                         || bot.inventory.items().reduce((sum, item) => sum
@@ -2539,6 +2572,53 @@ Reply with ONLY this JSON object — no prose before or after it:
                         from: intent.action, to: plan.action, source: 'model',
                         accepted: false, reason: survivalPermission.reason
                     })}`);
+                    // A refusal the mind cannot learn from. It re-proposed
+                    // design_blueprint every nine seconds for THIRTY-SEVEN MINUTES,
+                    // refused every time for "not_inside_shelter", while the body sat
+                    // at idle — no action ran, so not one line reached the ledger and
+                    // the run looked dead. Vitals were perfect, so the spine had
+                    // nothing urgent to say and never intervened.
+                    //
+                    // Standing still is the single option that cannot change the
+                    // condition being complained about. Once a plan is provably stuck,
+                    // do available work instead: moving changes the world, and a
+                    // changed world is what makes the next proposal different.
+                    if (!refusedPlans.demand(plan.action, survivalPermission.reason)
+                        && intent.action === 'idle') {
+                        const busy = fallbackActionReady(fallbackAction, bot.inventory.items())
+                            ? fallbackAction
+                            : 'explore';
+                        console.log(`⚠️ PROGRESSION: "${plan.action}" refused every time for `
+                            + `${survivalPermission.reason} over ${Math.round(refusedPlans.heldMs() / 1000)}s `
+                            + `— doing ${busy} instead of standing idle.`);
+                        setIntent(busy, {}, sig, {
+                            source: 'planner', stateRevision: planStateRevision
+                        });
+                        refusedPlans.reset();
+                    }
+                    continue;
+                }
+                const physicalAffordance = actionAffordance(affordanceState, plan.action);
+                if (!physicalAffordance.ready) {
+                    console.log(`ACTION_PREFLIGHT ${JSON.stringify({
+                        action: plan.action,
+                        accepted: false,
+                        reason: physicalAffordance.blockedBy || 'unmet_physical_dependency'
+                    })}`);
+                    if (!refusedPlans.demand(plan.action, physicalAffordance.blockedBy)
+                        && intent.action === 'idle') {
+                        const busy = fallbackActionReady(fallbackAction, bot.inventory.items())
+                            ? fallbackAction : 'explore';
+                        // The existing console glyphs in this file are intentionally
+                        // preserved; this diagnostic itself stays ASCII for logs.
+                        // eslint-disable-next-line no-irregular-whitespace
+                        console.log(`âš ï¸ PROGRESSION: "${plan.action}" failed physical preflight for `
+                            + `${physicalAffordance.blockedBy} â€” doing ${busy} instead.`);
+                        setIntent(busy, {}, sig, {
+                            source: 'planner', stateRevision: planStateRevision
+                        });
+                        refusedPlans.reset();
+                    }
                     continue;
                 }
                 // Only accepted motor commands become training records or spoken

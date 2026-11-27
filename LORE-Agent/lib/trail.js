@@ -18,13 +18,14 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { isDrySurfacePosition } from './perception.js';
 import { atomicWriteJSON } from './util.js';
+import { BASE_DIR, DATA_DIR } from './runtime-paths.js';
 
 export const CRUMB_SPACING = 3;   // blocks of travel before a new crumb is worth keeping
 export const LOOP_RADIUS = 4;     // returning within this of an old crumb closes a loop
 export const TRAIL_CAP = 512;     // hard backstop; pruning is the real bound
 export const PERSIST_DEBOUNCE_MS = 5000;
 
-let trailFile = path.join(process.cwd(), 'memory', '.trail.json');
+let trailFile = path.join(DATA_DIR, '.trail.json');
 let trail = [];
 let persistTimer = null;
 
@@ -160,7 +161,7 @@ export function formatTrailPrompt(position) {
     return `You know the way out: a recorded route back to open sky, ${route.length} hops from here, surfacing at Y:${exit.y}.`;
 }
 
-export async function initTrail(baseDir = process.cwd()) {
+export async function initTrail(baseDir = BASE_DIR) {
     trailFile = path.join(baseDir, 'memory', '.trail.json');
     trail = [];
     await fs.mkdir(path.dirname(trailFile), { recursive: true }).catch(() => {});
