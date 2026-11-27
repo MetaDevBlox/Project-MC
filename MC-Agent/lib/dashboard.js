@@ -14,7 +14,7 @@ const PAGE = `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>Project LORE — Agent Cam</title>
+<title>Project MC — Agent Cam</title>
 <style>
   :root {
     --surface: rgba(13, 15, 20, 0.85);
@@ -97,7 +97,7 @@ const PAGE = `<!doctype html>
 <div id="nightshade"></div>
 <div id="orbit" title="drag to orbit the cinematic camera, scroll to zoom"></div>
 <div class="hud">
-  <h1><span class="dot" id="dot"></span>PROJECT LORE — AGENT CAM</h1>
+  <h1><span class="dot" id="dot"></span>PROJECT MC — AGENT CAM</h1>
   <div class="meter">
     <div class="row"><span>Health</span><b id="hpv">–</b></div>
     <div class="track"><div class="fill" id="hpf" style="width:0%"></div></div>

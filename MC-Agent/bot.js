@@ -1,4 +1,4 @@
-// Project LORE — orchestrator.
+// Project MC — orchestrator.
 // Wires the Controller (mineflayer body), the Experience Vault (episodic memory),
 // and the Skill Registry (procedural memory) into one autonomous agent.
 

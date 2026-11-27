@@ -1,10 +1,10 @@
 @echo off
 setlocal enabledelayedexpansion
-title Project LORE - Launcher
+title Project MC - Launcher
 color 0A
 
 echo ============================================
-echo   PROJECT LORE - Full Stack Launcher
+echo   PROJECT MC - Full Stack Launcher
 echo ============================================
 echo.
 
@@ -40,15 +40,15 @@ goto WAIT_SERVER
 echo [server] Online!
 echo.
 
-:: ---------- Phase 2: LORE agent (self-healing supervisor) ----------
+:: ---------- Phase 2: MC agent (self-healing supervisor) ----------
 :AGENT
 call :checkport 3008
 if !PORTOPEN!==1 (
     echo [agent] Already running - skipping.
     goto PROXY
 )
-echo [agent] Starting LORE agent...
-start "LORE Agent" /d "%~dp0LORE-Agent" cmd /k run-agent.bat
+echo [agent] Starting MC agent...
+start "MC Agent" /d "%~dp0MC-Agent" cmd /k run-agent.bat
 set /a TRIES=0
 :WAIT_AGENT
 call :checkport 3008
@@ -56,7 +56,7 @@ if !PORTOPEN!==1 goto AGENT_UP
 set /a TRIES+=1
 if !TRIES! GEQ 60 (
     echo [agent] WARNING: dashboard not up after 3 minutes.
-    echo         The agent auto-restarts on failures - check the "LORE Agent" window.
+    echo         The agent auto-restarts on failures - check the "MC Agent" window.
     goto PROXY
 )
 timeout /t 3 /nobreak >nul

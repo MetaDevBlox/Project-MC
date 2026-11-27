@@ -1,17 +1,17 @@
-# Project LORE (Project MC)
+# Project MC (MC-Agent)
 
 [![Status](https://img.shields.io/badge/status-active%20development-brightgreen.svg)](#roadmap)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Minecraft](https://img.shields.io/badge/minecraft-1.20.1-62B47A.svg)](https://www.minecraft.net/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Project LORE** is a lightweight, single-agent autonomous survival and social framework for Minecraft. Built around a dual-process cognitive loop, it combines deterministic motor reflexes with local LLM deliberation, semantic episodic memory, automated dawn journaling, and persistent player relationships.
+**Project MC** is a lightweight, single-agent autonomous survival and social framework for Minecraft. Built around a dual-process cognitive loop, it combines deterministic motor reflexes with local LLM deliberation, semantic episodic memory, automated dawn journaling, and persistent player relationships.
 
 ---
 
 ## Overview
 
-Most LLM-driven game agents stall between inference calls or hallucinate impossible actions. Project LORE separates fast physical survival from slow strategic reasoning:
+Most LLM-driven game agents stall between inference calls or hallucinate impossible actions. Project MC separates fast physical survival from slow strategic reasoning:
 
 - **Dual-Process Mind & Body**: A continuous brainstem/reflex loop handles immediate threats, oxygen, navigation unsticking, and survival arbitration while the LLM planner deliberates asynchronously over a constrained, affordance-verified action space.
 - **Long-Horizon Task Planning**: Tracks multi-step survival milestones, infrastructure placement, resource prospecting, permanent home construction, and self-chosen projects across server restarts.
@@ -55,7 +55,7 @@ flowchart LR
 
 ```text
 Project MC/
-├── LORE-Agent/                 # Autonomous Minecraft agent (Node.js ESM)
+├── MC-Agent/                   # Autonomous Minecraft agent (Node.js ESM)
 │   ├── bot.js                  # Main orchestrator and Mineflayer entry point
 │   ├── eslint.config.js        # Correctness-focused ESLint configuration
 │   ├── package.json            # Dependencies and test/lint/build scripts
@@ -101,7 +101,7 @@ Project MC/
 
 ### 1. Install Dependencies
 ```bash
-cd LORE-Agent
+cd MC-Agent
 npm install
 ```
 `postinstall` automatically builds the AgentCam browser bundle via `npm run build:viewer`.
@@ -113,19 +113,19 @@ cp .env.example .env
 ```
 Key variables:
 - `LORE_HOST` / `LORE_PORT` — Target Minecraft server (`127.0.0.1:55555` by default)
-- `LORE_NAME` — Bot username (`LORE` by default)
+- `LORE_NAME` — In-game bot username (`LORE` by default)
 - `OLLAMA_HOST` / `OLLAMA_MODEL` — Local Ollama endpoint and model tag (`lore-agent-v2`)
 
 ### 3. Run the Agent
 ```bash
-cd LORE-Agent
+cd MC-Agent
 npm start
 ```
 Once connected, open the live HUD at `http://localhost:3008` (raw camera at `http://localhost:3007`).
 
 ### 4. Run Lint & Tests
 ```bash
-cd LORE-Agent
+cd MC-Agent
 npm run lint
 npm run test:only
 ```

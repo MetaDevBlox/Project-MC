@@ -1,5 +1,5 @@
 @echo off
-title LORE Agent (self-healing)
+title MC Agent (self-healing)
 :: Supervisor loop: the agent exits itself if spawn hangs (stale ghost session);
 :: relaunching immediately always recovers. Ctrl+C twice to stop for real.
 :loop

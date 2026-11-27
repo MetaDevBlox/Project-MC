@@ -1,4 +1,4 @@
-// Safe cleanup for Project LORE's generated Minecraft server state.
+// Safe cleanup for Project MC's generated Minecraft server state.
 //
 // Preview: npm run reset:server
 // Clean inactive worlds/logs: npm run reset:server -- --confirm
