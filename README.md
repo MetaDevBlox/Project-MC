@@ -126,9 +126,9 @@ Once connected, open the live HUD at `http://localhost:3008` (raw camera at `htt
 ### 4. Run Lint & Tests
 ```bash
 cd MC-Agent
-npm run lint
-npm run test:only
+npm test
 ```
+(`npm test` runs `npm run lint` followed by the sandboxed `node:test` suite. You can also run `npm run lint` or `npm run test:only` individually.)
 
 ---
 

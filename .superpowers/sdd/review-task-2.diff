@@ -1,0 +1,211 @@
+=== Task 2 review package (snapshot diff, scoped to Task 2 files; project has no git) ===
+
+--- .superpowers/sdd/snap/2-before/lib/prospecting.js	1969-12-31 19:00:00.000000000 -0500
++++ LORE-Agent/lib/prospecting.js	1969-12-31 19:00:00.000000000 -0500
+@@ -0,0 +1,88 @@
++// Opportunistic ore prospecting: the value judgement, and the ore vocabulary itself.
++//
++// Before this module the agent's entire ore vocabulary was three names — iron_ore,
++// deepslate_iron_ore and coal_ore, all inside mine_iron's matcher. It tunnelled
++// straight past exposed lapis because lapis was not a word it knew. Ore was mined
++// only when a geometric excavation plan happened to run through it.
++//
++// This file is deliberately import-free: it is a table and a pure function, so the
++// policy can be reasoned about and tested without a world.
++
++// Minimum pickaxe tier that yields a drop. Mining above your tier destroys the ore
++// and gives nothing, which is the silent-loss case the safety gates exist to prevent.
++export const ORE_TIERS = Object.freeze({ wooden: 0, stone: 1, iron: 2, diamond: 3 });
++
++// `serves` holds REAL Drives standard ids (weapon, food, blocks, home, armor, bed,
++// shield) and nothing else. Coal and iron both map to armor/shield: those are the
++// standards whose canCloseNow() requires iron_ingot, which is what iron ore supplies
++// and coal smelts. Every other ore serves no current standard and relies on the
++// rarity floor — because "no current need" is not "no future need".
++export const ORES = Object.freeze({
++    coal_ore: { tier: 'wooden', rarity: 'common', serves: ['armor', 'shield'] },
++    deepslate_coal_ore: { tier: 'wooden', rarity: 'common', serves: ['armor', 'shield'] },
++
++    copper_ore: { tier: 'stone', rarity: 'common', serves: [] },
++    deepslate_copper_ore: { tier: 'stone', rarity: 'common', serves: [] },
++
++    iron_ore: { tier: 'stone', rarity: 'common', serves: ['armor', 'shield'] },
++    deepslate_iron_ore: { tier: 'stone', rarity: 'common', serves: ['armor', 'shield'] },
++
++    lapis_ore: { tier: 'stone', rarity: 'rare', serves: [] },
++    deepslate_lapis_ore: { tier: 'stone', rarity: 'rare', serves: [] },
++
++    redstone_ore: { tier: 'iron', rarity: 'rare', serves: [] },
++    deepslate_redstone_ore: { tier: 'iron', rarity: 'rare', serves: [] },
++
++    gold_ore: { tier: 'iron', rarity: 'rare', serves: [] },
++    deepslate_gold_ore: { tier: 'iron', rarity: 'rare', serves: [] },
++    nether_gold_ore: { tier: 'iron', rarity: 'rare', serves: [] },
++
++    emerald_ore: { tier: 'iron', rarity: 'very_rare', serves: [] },
++    deepslate_emerald_ore: { tier: 'iron', rarity: 'very_rare', serves: [] },
++
++    diamond_ore: { tier: 'iron', rarity: 'very_rare', serves: [] },
++    deepslate_diamond_ore: { tier: 'iron', rarity: 'very_rare', serves: [] },
++
++    ancient_debris: { tier: 'diamond', rarity: 'very_rare', serves: [] },
++    nether_quartz_ore: { tier: 'wooden', rarity: 'common', serves: [] }
++});
++
++export const ORE_NAMES = Object.freeze(Object.keys(ORES));
++
++// Maximum straight-line detour, in blocks, that each signal justifies. These are
++// starting values and are expected to need tuning against real runs — they are
++// gathered here so tuning is a one-line change rather than a code hunt.
++export const DETOUR_BUDGET = Object.freeze({
++    veryRare: 20,   // diamond, emerald, ancient debris — always worth going for
++    rare: 10,       // lapis, redstone, gold — always worth a short detour
++    needed: 12,     // serves a currently-open readiness need
++    common: 4       // common ore with nothing needing it: effectively adjacent only
++});
++
++// A rich cave must not indefinitely derail the action that was actually chosen.
++export const MAX_ORES_PER_CHECKPOINT = 2;
++
++// Two independent signals, combined by taking the LARGER budget: what the agent
++// currently needs, and what it may never walk past again.
++//
++// Pulled out of oreUrgency so the max() can be exercised directly: in the real ORES
++// table above, nothing both has non-common rarity AND serves a need (coal and iron
++// are the only servers, and both are common), so through oreUrgency's own surface
++// the two branches never compete against differing non-zero budgets. Only a direct
++// call with fabricated inputs can prove which one wins.
++export function combineBudget({ rarity, servesOpenNeed = false } = {}) {
++    let budget = DETOUR_BUDGET.common;
++    if (rarity === 'very_rare') budget = Math.max(budget, DETOUR_BUDGET.veryRare);
++    else if (rarity === 'rare') budget = Math.max(budget, DETOUR_BUDGET.rare);
++    if (servesOpenNeed) budget = Math.max(budget, DETOUR_BUDGET.needed);
++    return budget;
++}
++
++export function oreUrgency({ ore, unmetNeeds = [], distance = 0 } = {}) {
++    const entry = ORES[ore];
++    if (!entry) return { worthIt: false, budget: 0 };
++
++    const servesOpenNeed = entry.serves.some(need => unmetNeeds.includes(need));
++    const budget = combineBudget({ rarity: entry.rarity, servesOpenNeed });
++    return { worthIt: distance <= budget, budget };
++}
+--- .superpowers/sdd/snap/2-before/test/prospecting.test.mjs	1969-12-31 19:00:00.000000000 -0500
++++ LORE-Agent/test/prospecting.test.mjs	1969-12-31 19:00:00.000000000 -0500
+@@ -0,0 +1,115 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++
++import { ORES, ORE_NAMES, DETOUR_BUDGET, oreUrgency, combineBudget } from '../lib/prospecting.js';
++
++const VALID_NEED_IDS = new Set(['weapon', 'food', 'blocks', 'home', 'armor', 'bed', 'shield']);
++
++test('the table covers every ore the overworld and nether can present', () => {
++    for (const name of [
++        'coal_ore', 'copper_ore', 'iron_ore', 'lapis_ore', 'redstone_ore',
++        'gold_ore', 'emerald_ore', 'diamond_ore',
++        'deepslate_coal_ore', 'deepslate_copper_ore', 'deepslate_iron_ore',
++        'deepslate_lapis_ore', 'deepslate_redstone_ore', 'deepslate_gold_ore',
++        'deepslate_emerald_ore', 'deepslate_diamond_ore',
++        'nether_gold_ore', 'nether_quartz_ore', 'ancient_debris'
++    ]) {
++        assert.ok(ORES[name], `${name} missing from the ore table`);
++    }
++});
++
++test('every entry is internally valid', () => {
++    for (const [name, entry] of Object.entries(ORES)) {
++        assert.ok(['wooden', 'stone', 'iron', 'diamond'].includes(entry.tier), `${name} bad tier`);
++        assert.ok(['common', 'rare', 'very_rare'].includes(entry.rarity), `${name} bad rarity`);
++        assert.ok(Array.isArray(entry.serves), `${name} serves must be an array`);
++        for (const id of entry.serves) {
++            assert.ok(VALID_NEED_IDS.has(id), `${name} serves unknown need id "${id}"`);
++        }
++    }
++});
++
++test('a deepslate variant matches its base ore', () => {
++    for (const base of [
++        'coal_ore', 'copper_ore', 'iron_ore', 'lapis_ore', 'redstone_ore',
++        'gold_ore', 'emerald_ore', 'diamond_ore'
++    ]) {
++        const deep = ORES[`deepslate_${base}`];
++        assert.deepEqual(deep, ORES[base], `deepslate_${base} must value the same as ${base}`);
++    }
++});
++
++test('ORE_NAMES lists exactly the table keys', () => {
++    assert.deepEqual([...ORE_NAMES].sort(), Object.keys(ORES).sort());
++});
++
++// DETOUR_BUDGET's literal values, pinned directly: assertions elsewhere in this file
++// that compare against DETOUR_BUDGET.x would move in lockstep with a swapped constant
++// and could never catch one being swapped with another.
++test('DETOUR_BUDGET holds its tuned literal values', () => {
++    assert.deepEqual(DETOUR_BUDGET, { veryRare: 20, rare: 10, needed: 12, common: 4 });
++});
++
++// combineBudget is oreUrgency's max() rule in isolation. No entry in the real ORES
++// table is both non-common rarity and need-serving (only coal and iron serve
++// anything, and both are common), so oreUrgency's own surface never pits a rarity
++// floor against a need budget that differ — these calls fabricate that combination
++// directly, against literal numbers so a swapped constant cannot pass silently.
++test('combineBudget: an open need beats a rare floor', () => {
++    assert.equal(combineBudget({ rarity: 'rare', servesOpenNeed: true }), 12);
++});
++
++test('combineBudget: a very-rare floor beats an open need', () => {
++    assert.equal(combineBudget({ rarity: 'very_rare', servesOpenNeed: true }), 20);
++});
++
++test('combineBudget: an open need raises a common ore', () => {
++    assert.equal(combineBudget({ rarity: 'common', servesOpenNeed: true }), 12);
++});
++
++test('combineBudget: common with no open need is the floor', () => {
++    assert.equal(combineBudget({ rarity: 'common', servesOpenNeed: false }), 4);
++});
++
++// Rarity floor: worth a detour with every readiness standard already green.
++test('rare ore is always worth a detour even with no open need', () => {
++    assert.equal(oreUrgency({ ore: 'lapis_ore', unmetNeeds: [], distance: 8 }).worthIt, true);
++    assert.equal(oreUrgency({ ore: 'lapis_ore', unmetNeeds: [] }).budget, DETOUR_BUDGET.rare);
++});
++
++test('very rare ore earns the largest budget of all', () => {
++    assert.equal(oreUrgency({ ore: 'diamond_ore', unmetNeeds: [] }).budget, DETOUR_BUDGET.veryRare);
++    assert.equal(oreUrgency({ ore: 'emerald_ore', unmetNeeds: [], distance: 18 }).worthIt, true);
++});
++
++// Drives coupling: iron serves armor and shield.
++test('an open armor need raises iron above its common floor', () => {
++    assert.equal(oreUrgency({ ore: 'iron_ore', unmetNeeds: [] }).budget, DETOUR_BUDGET.common);
++    assert.equal(oreUrgency({ ore: 'iron_ore', unmetNeeds: ['armor'] }).budget, DETOUR_BUDGET.needed);
++});
++
++test('an unrelated open need does not raise an ore that cannot serve it', () => {
++    assert.equal(oreUrgency({ ore: 'copper_ore', unmetNeeds: ['armor', 'food'] }).budget,
++        DETOUR_BUDGET.common);
++});
++
++test('the larger of the two signals wins', () => {
++    // diamond serves nothing, but very_rare (20) must beat needed (12).
++    assert.equal(oreUrgency({ ore: 'diamond_ore', unmetNeeds: ['armor'] }).budget,
++        DETOUR_BUDGET.veryRare);
++});
++
++test('distance beyond the budget is not worth it', () => {
++    assert.equal(oreUrgency({ ore: 'lapis_ore', distance: DETOUR_BUDGET.rare + 1 }).worthIt, false);
++    assert.equal(oreUrgency({ ore: 'lapis_ore', distance: DETOUR_BUDGET.rare }).worthIt, true);
++});
++
++test('common ore with no need is effectively adjacent-only', () => {
++    assert.equal(oreUrgency({ ore: 'copper_ore', distance: 5 }).worthIt, false);
++    assert.equal(oreUrgency({ ore: 'copper_ore', distance: 4 }).worthIt, true);
++});
++
++test('a block that is not an ore is never worth anything', () => {
++    assert.deepEqual(oreUrgency({ ore: 'stone', distance: 0 }), { worthIt: false, budget: 0 });
++    assert.deepEqual(oreUrgency({ ore: undefined }), { worthIt: false, budget: 0 });
++});
